@@ -363,6 +363,25 @@ using it is named.
   it in the root `.sandcastle/.env`, or the `.npmrc` that should reference it is not in the
   container. **403** means it arrived and was refused — usually the wrong *kind* of token rather
   than a missing scope; see GitHub Packages in step 5.
+- **A `hostBuilt` member added before its scaffold** — a repo that is a bare README today, whose
+  first Ticket will scaffold the package. Declare `hostBuilt` **now**, not after that Ticket: its
+  `npm install` is exactly the run that would otherwise write a Linux tree into the host checkout.
+  Until the scaffold commits a lockfile, `npm ci` has nothing to install and `<path> was rebuilt
+  (non-empty)` would be red in both smoke and preflight, so set `emptyUntil` to the file the
+  scaffold will commit (harness #142):
+
+```ts
+hostBuilt: [{ path: "node_modules", rebuild: "npm ci", emptyUntil: "package-lock.json" }],
+```
+
+  While that file is absent from the member's checkout, the assertion prints as
+  `SKIP  node_modules was rebuilt (non-empty) - an empty shadow is expected until package-lock.json
+  exists` (smoke) or the matching `note` (preflight); the moment it is committed, the assertion
+  is back with no config edit. Two things still hold: `path` must **exist on the host** — create
+  an empty `node_modules` directory, since a bind mount needs its target — and the mount assertion
+  is never skipped. Do not write a conditional `rebuild` (`if [ -f package-lock.json ] ...`) to get
+  the same effect: it hides a rebuild that installs nothing for good, which is what the assertion
+  is for.
 
 ### Never install from the mount
 
