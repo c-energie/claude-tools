@@ -501,6 +501,54 @@ class FindDocument(Workspace):
         self.assertEqual(sw.describe({"dir": "x", "repo": "o/x", "kind": "document"})["name"], "x")
 
 
+class DocumentsTableWithoutCheckouts(Workspace):
+    """#93: the CLAUDE.md documents table must read the same with and without member
+    checkouts. attach-analysis in a worktree of the workspace (no members cloned) rewrote
+    a nested analysis's cell to "—", because describe() read it from layout.toml alone."""
+
+    def state_with(self, *members):
+        return {"members": [{"dir": "doc-a", "repo": "owner/doc-a", "kind": "document",
+                             "name": "doc-a"}, *members]}
+
+    NESTED = {"dir": "doc-a/doc-a-analysis", "repo": "owner/doc-a-analysis",
+              "kind": "analysis", "documents": ["doc-a"]}
+
+    def row(self, state):
+        return next(line for line in sw.render_documents_table(state).splitlines()
+                    if line.startswith("| doc-a "))
+
+    def test_a_missing_document_falls_back_to_the_recorded_nested_analysis(self):
+        self.assertFalse((self.tmp / "doc-a").exists())
+        self.assertEqual(self.row(self.state_with(self.NESTED)),
+                         "| doc-a | `doc-a/` | `owner/doc-a` | `doc-a/doc-a-analysis/` |")
+
+    def test_a_document_checked_out_without_layout_toml_falls_back_too(self):
+        (self.tmp / "doc-a").mkdir()
+        self.assertIn("`doc-a/doc-a-analysis/`", self.row(self.state_with(self.NESTED)))
+
+    def test_layout_toml_wins_when_it_is_on_disk(self):
+        (self.tmp / "doc-a").mkdir()
+        (self.tmp / "doc-a" / "layout.toml").write_text(
+            'layout = "writing-hosts-analysis"\nnested_dir = "from-layout"\n', encoding="utf-8")
+        self.assertIn("`doc-a/from-layout/`", self.row(self.state_with(self.NESTED)))
+
+    def test_neither_still_renders_a_dash(self):
+        # A workspace analysis feeding the document is not nested in it, and one deeper
+        # than a direct child is not what setup-nested.sh makes: neither is taken.
+        attached = {"dir": "analysis", "repo": "owner/analysis", "kind": "analysis",
+                    "documents": ["doc-a"]}
+        deep = {"dir": "doc-a/x/y", "repo": "owner/y", "kind": "analysis", "documents": []}
+        self.assertTrue(self.row(self.state_with(attached, deep)).endswith("| — |"))
+
+    def test_exists_still_reports_the_disk_and_callers_without_state_are_unchanged(self):
+        state = self.state_with(self.NESTED)
+        doc = sw.documents(state)[0]
+        self.assertFalse(sw.describe(doc, state)["exists"])
+        self.assertEqual(sw.describe(doc, state)["analysis_path"],
+                         (self.tmp / "doc-a" / "doc-a-analysis").as_posix())
+        self.assertIsNone(sw.describe(doc)["analysis_dir"])
+
+
 class NestsAnAnalysis(Workspace):
     """A workspace with one document, whose setup-nested.sh is stubbed to write layout.toml."""
 
