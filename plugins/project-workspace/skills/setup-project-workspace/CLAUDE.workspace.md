@@ -40,7 +40,7 @@ it; a notebook's kernel is that venv's interpreter.
 
 ```
 <doc>/<doc>-analysis/notebooks ──save_fig──┬─> <doc>/Sections/<Name>/Figures/<stem>.png + \begin{figure} block ─> Overleaf ─> PDF
-                                           └─> figures_html/ + figures_manifest.json ─> doc-publish ─> wiki / site
+                                           └─> figures_html/ + <doc>/figures_manifest.json ─> doc-publish ─> wiki / site
 ```
 
 ## Commands

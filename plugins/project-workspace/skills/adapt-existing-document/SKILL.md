@@ -173,19 +173,26 @@ Work through this list as each section moves in (step 4):
       the untracked files. `Sections/Example` must no longer exist afterwards.
    2. **In the analysis repo, delete the example notebook** (`notebooks/example/`) and its
       `figures_config.toml` entry.
-   3. **Still in the analysis repo, remove what the example wrote to `figures_html/`.** It is
-      gitignored, so nothing above touches it, and `check-figure-parity --snapshot` reads it:
-      left in place, the snapshot records `example_scatter` at its old
-      `Sections/Example/Figures/` path as if it were part of the document. Delete
-      `figures_html/example_scatter.html`, then open `figures_html/figures_manifest.json`
-      and delete the `example_scatter` entry (label `Fig: example_scatter`), keeping the
-      JSON valid. Check nothing is left:
+   3. **Remove what the example wrote outside its section: `figures_html/` in the analysis
+      repo and `figures_manifest.json` at the document root.** `figures_html/` is gitignored,
+      so nothing above touches it, and the manifest is not under `Sections/`, so 5.1 misses
+      it; `check-figure-parity --snapshot` reads both. Left in place, the snapshot records
+      `example_scatter` at its old `Sections/Example/Figures/` path as if it were part of the
+      document. Since analysis-template ADR-0003 the manifest lives in the document, not in
+      `figures_html/` (#91). In the analysis repo, delete `figures_html/example_scatter.html`.
+      Then open `<document>/figures_manifest.json` (`..` from a nested analysis repo) and
+      delete the `example_scatter` entry (label `Fig: example_scatter`), keeping the JSON
+      valid. The manifest is tracked, so this edit is part of step 7's document-repo commit.
+      From the analysis repo, check nothing is left in either place:
       ```bash
-      grep -rl example_scatter figures_html        # must print nothing
+      grep -rl example_scatter figures_html <document>/figures_manifest.json   # must print nothing
       ```
       ```powershell
-      Get-ChildItem -Recurse -File figures_html | Select-String -List -Pattern example_scatter   # must print nothing
+      Get-ChildItem -Recurse -File figures_html, <document>/figures_manifest.json | Select-String -List -Pattern example_scatter   # must print nothing
       ```
+      A `No such file` / `Cannot find path` error naming the manifest means `save_fig` has not
+      yet written it to the document: the first real section's figure (step 5's precondition)
+      should have, so find out why before going on.
    4. **Re-run `uv run check-figure-parity --snapshot`** from the analysis dir, then confirm
       the new baseline holds no example path:
       ```bash
