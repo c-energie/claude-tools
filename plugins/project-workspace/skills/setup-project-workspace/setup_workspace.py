@@ -715,10 +715,35 @@ def analysis_dir_of(document_dir):
     return None
 
 
-def describe(doc):
-    """What a skill needs to know about one document, every path absolute."""
+def recorded_nested_analysis(state, doc):
+    """The nested analysis directory workspace.json records for a document -- the last
+    segment of an `analysis` member's dir directly under the document's -- or None. Only a
+    stand-in for layout.toml, which says where the analysis lives, when that is not on disk
+    to ask: a worktree of the workspace or a fresh clone before `restore` (#93)."""
+    prefix = doc["dir"].strip("/") + "/"
+    for member in state["members"]:
+        directory = str(member.get("dir", "")).strip("/")
+        rest = directory[len(prefix):] if directory.startswith(prefix) else ""
+        # Directly under the document only: a deeper dir is not what setup-nested.sh makes,
+        # and taking its last segment would name a directory that does not exist.
+        if member.get("kind") == "analysis" and rest and "/" not in rest:
+            return rest
+    return None
+
+
+def describe(doc, state=None):
+    """What a skill needs to know about one document, every path absolute.
+
+    The analysis comes from the document's layout.toml. With `state`, a document whose
+    layout.toml is not on disk (not checked out, #93) falls back to the nested analysis
+    member workspace.json records, so the CLAUDE.md table reads the same with and without
+    member checkouts instead of blanking the cell. Callers that go on to act on the analysis
+    (`document`, `sync`, copy_analysis.py) pass no state: for them a set analysis_dir means
+    the document repo is there to restore it through."""
     path = ROOT / doc["dir"]
     analysis = analysis_dir_of(path) if path.is_dir() else None
+    if analysis is None and state is not None and not (path / "layout.toml").is_file():
+        analysis = recorded_nested_analysis(state, doc)
     return {"name": doc_name(doc), "dir": doc["dir"], "repo": doc.get("repo", ""),
             "path": path.as_posix(), "exists": path.is_dir(),
             "analysis_dir": analysis,
@@ -752,7 +777,7 @@ def find_document(state, wanted=None, cwd=None):
 def render_documents_table(state):
     rows = ["| Document | Directory | Repo | Analysis repo |", "|---|---|---|---|"]
     for doc in documents(state):
-        info = describe(doc)
+        info = describe(doc, state)
         analysis = f"`{doc['dir']}/{info['analysis_dir']}/`" if info["analysis_dir"] else "—"
         rows.append(f"| {info['name']} | `{doc['dir']}/` | `{info['repo']}` | {analysis} |")
     if not documents(state):
@@ -1645,7 +1670,9 @@ def feeding_analyses(state, doc):
 def cmd_document(args):
     """Print the document a skill should act on, or every document with --all, as JSON.
     Here rather than in describe(): only this step's readers need the workspace analyses,
-    and describe() is per document, without the state they are found in."""
+    and describe() is per document. describe() is called without the state on purpose: its
+    state is only the documents table's workspace.json fallback (#93), and this step's
+    readers act on the analysis, so they need it on disk."""
     state = read_state()
 
     def shown(doc):

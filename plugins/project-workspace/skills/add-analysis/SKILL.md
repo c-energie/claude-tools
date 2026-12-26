@@ -153,11 +153,18 @@ All from the analysis repo, `<document>/<analysis>/`, unless said otherwise.
     baseline only if it differs from the committed one. No `init.py` changes: an initialised
     repo has no `init.py`, it deletes itself after running.
   - **Document repo, either:** `layout.toml`, `.gitignore`,
-    `Sections/Example/Figures/example_scatter.png` and `Sections/Example/tables.tex` (#10),
-    plus `setup-nested.sh` (and `.gitattributes`, if the document repo had none) when §3's
+    `Sections/Example/Figures/example_scatter.png`, `Sections/Example/tables.tex` (#10) and
+    `figures_manifest.json` at the document root (#91; untracked on the first run), plus `setup-nested.sh` (and `.gitattributes`, if the document repo had none) when §3's
     step printed `added` or `updated an outdated setup-nested.sh in …`. An example figure already committed
-    regenerates byte-identical: no change to the PNG or `tables.tex` is then expected, not a
-    failed proof.
+    regenerates byte-identical: no change to the PNG, `tables.tex` or a committed manifest's
+    entry is then expected, not a failed proof.
+
+  The manifest is at the document root, not in the analysis repo's `figures_html/`, since
+  analysis-template ADR-0003: `doc_analysis` writes a document's manifest into the document
+  (its `static` and `interactive` paths relative to that file), and `figures_html/` keeps only
+  the HTML and `plotly.min.js`. A `figures_html/figures_manifest.json` left by an older
+  `doc_analysis` is migrated there on the next `save_fig`; one still in `figures_html/`
+  afterwards is a deviation to log.
 
   `uv.lock` appears in every analysis repo because analysis-template neither tracks nor
   gitignores it and `uv sync` writes it; it is committed (§5). A modified notebook means it
@@ -175,7 +182,7 @@ All from the analysis repo, `<document>/<analysis>/`, unless said otherwise.
   (`init.py`'s changes, `.python-version`, the baseline, `uv.lock`) — for an adopted repo,
   whichever of `uv.lock`, `.python-version` and the baseline changed; in the **document repo**,
   `layout.toml`, `.gitignore` (and `setup-nested.sh`/`.gitattributes` if the step added or updated
-  them) and the example figure; at a tracked workspace root, `.claude/workspace.json` and
+  them), the example figure and `figures_manifest.json`; at a tracked workspace root, `.claude/workspace.json` and
   `CLAUDE.md`.
 - Delete `.setup/<document dir>/executed/`.
 - Offer **`/project-workspace:setup-doc-publish`** (corpus, Notion wiki, Quarto site).

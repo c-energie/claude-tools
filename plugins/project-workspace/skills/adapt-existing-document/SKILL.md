@@ -27,9 +27,13 @@ Rules:
 - **Ask before every commit and push.** In `adapt` mode the repo is live on Overleaf: a
   push followed by "Pull GitHub changes into Overleaf" is what makes a change real there.
 - You cannot see a rendered PDF. What you can check: balanced braces, every
-  `\subfile`/`\input`/`\include`/`\includegraphics`/`\ref` target exists. If the user has
-  latexmk (`make` in the document repo), use it; otherwise ask them to recompile on Overleaf
-  after each section and report errors back.
+  `\subfile`/`\input`/`\include`/`\includegraphics`/`\ref` target exists. If `check` showed
+  `[ok] latexmk`, build locally: `make` only if the repo has a `Makefile` and `check` showed
+  `[ok] make`, otherwise `latexmk -pdf -interaction=nonstopmode -halt-on-error <root>.tex` with
+  the root `.tex` (an adopted Overleaf repo has no Makefile, and `make` is optional — #89).
+  The build leaves aux files (`.aux`, `.log`, `.fls`, `.fdb_latexmk`, the PDF) in a repo that
+  syncs to Overleaf: build in a scratch copy, or keep them out of every commit. With no
+  latexmk, ask the user to recompile on Overleaf after each section and report errors back.
 
 ## What is required, and what is not
 
@@ -48,8 +52,11 @@ bibliography location, whether a glossary exists, `\chapter` vs `\section`.
 
 1. **Survey.** List the root `.tex`, how sections are pulled in (`\subfile`/`\input`/`\include`),
    where figures live, every `\graphicspath` (and which file it is in), every
-   `\includegraphics` that uses a path or extension, and whether the preamble already
-   defines `\width` and loads `float` (step 3 needs both). Report it as a table and agree
+   `\includegraphics` that uses a path or extension, whether the preamble already
+   defines `\width` and loads `float` (step 3 needs both), and whether the body is
+   two-column — a `twocolumn` class option, a `\twocolumn` command, a `multicols`
+   environment, or a journal/conference class that is two-column by default (step 3's
+   `\width` must then fit a column, not the page). Report it as a table and agree
    with the user which section to do first — pick one that will get generated figures soonest.
 2. **Move one section.**
    ```bash
@@ -80,15 +87,22 @@ bibliography location, whether a glossary exists, `\chapter` vs `\section`.
    `\graphicspath`:
    ```latex
    \usepackage{float}
-   \providecommand{\width}{0.95\textwidth}
+   \providecommand{\width}{0.95\linewidth}
    ```
+   `\linewidth`, not `\textwidth`: in single-column text the two are equal, but in a
+   two-column body (`twocolumn`, `multicols`, most journal and conference classes — the
+   common case for an adopted paper) `\textwidth` is the whole page, so a
+   `0.95\textwidth` figure is nearly twice its column and overflows it (#90). `\linewidth`
+   is the width of the column the figure sits in, so the one default fits both; if the
+   survey found a two-column body, this is what keeps it inside its column.
    `\providecommand` leaves an existing `\width` alone — if the survey found the class or
-   preamble already defines one, check with the user that it is a width (a length or
-   `\textwidth` fraction), because every generated figure will be sized by it.
+   preamble already defines one, check with the user that it is a width (a length or a
+   `\linewidth` fraction — one written against `\textwidth` overflows a two-column body
+   the same way), because every generated figure will be sized by it.
 4. **Labels.** For figures this section's notebooks will (re)generate, the label must be
    `Fig: <stem>`. Renaming a label means updating every `\ref`/`\cref` to it — grep the
    whole repo. Leave figures nobody will regenerate alone.
-5. **Prove it.** Recompile (local `make` or Overleaf). Then, from the analysis repo,
+5. **Prove it.** Recompile (the local build from Rules, or Overleaf). Then, from the analysis repo,
    `uv run notebook-skeleton new <Name> <notebook>` and fill in its figure cell to save one
    figure for this section. (If `/project-workspace:adapt-existing-analysis` will bring this section's real
    notebooks in later, delete this one then.) Confirm the PNG landed in
@@ -159,19 +173,26 @@ Work through this list as each section moves in (step 4):
       the untracked files. `Sections/Example` must no longer exist afterwards.
    2. **In the analysis repo, delete the example notebook** (`notebooks/example/`) and its
       `figures_config.toml` entry.
-   3. **Still in the analysis repo, remove what the example wrote to `figures_html/`.** It is
-      gitignored, so nothing above touches it, and `check-figure-parity --snapshot` reads it:
-      left in place, the snapshot records `example_scatter` at its old
-      `Sections/Example/Figures/` path as if it were part of the document. Delete
-      `figures_html/example_scatter.html`, then open `figures_html/figures_manifest.json`
-      and delete the `example_scatter` entry (label `Fig: example_scatter`), keeping the
-      JSON valid. Check nothing is left:
+   3. **Remove what the example wrote outside its section: `figures_html/` in the analysis
+      repo and `figures_manifest.json` at the document root.** `figures_html/` is gitignored,
+      so nothing above touches it, and the manifest is not under `Sections/`, so 5.1 misses
+      it; `check-figure-parity --snapshot` reads both. Left in place, the snapshot records
+      `example_scatter` at its old `Sections/Example/Figures/` path as if it were part of the
+      document. Since analysis-template ADR-0003 the manifest lives in the document, not in
+      `figures_html/` (#91). In the analysis repo, delete `figures_html/example_scatter.html`.
+      Then open `<document>/figures_manifest.json` (`..` from a nested analysis repo) and
+      delete the `example_scatter` entry (label `Fig: example_scatter`), keeping the JSON
+      valid. The manifest is tracked, so this edit is part of step 7's document-repo commit.
+      From the analysis repo, check nothing is left in either place:
       ```bash
-      grep -rl example_scatter figures_html        # must print nothing
+      grep -rl example_scatter figures_html <document>/figures_manifest.json   # must print nothing
       ```
       ```powershell
-      Get-ChildItem -Recurse -File figures_html | Select-String -List -Pattern example_scatter   # must print nothing
+      Get-ChildItem -Recurse -File figures_html, <document>/figures_manifest.json | Select-String -List -Pattern example_scatter   # must print nothing
       ```
+      A `No such file` / `Cannot find path` error naming the manifest means `save_fig` has not
+      yet written it to the document: the first real section's figure (step 5's precondition)
+      should have, so find out why before going on.
    4. **Re-run `uv run check-figure-parity --snapshot`** from the analysis dir, then confirm
       the new baseline holds no example path:
       ```bash
