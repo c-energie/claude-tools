@@ -102,8 +102,15 @@ work (moving sections, `\graphicspath`, labels), done one section at a time with
 
 Take the first rung that applies, and tell setup-observer which one it was:
 
-1. `check` showed `[ok] latexmk`: `make` in the document repo. A failure here (a missing TeX
-   package) is not a setup failure; log it and drop to rung 2.
+1. `check` showed `[ok] latexmk`: build locally. If the document repo has a `Makefile` **and**
+   `check` showed `[ok] make`, run `make` there; otherwise run
+   `latexmk -pdf -interaction=nonstopmode -halt-on-error <root>.tex`, where `<root>.tex` is the
+   document's root `.tex` (#89: `check` treats `make` as optional, and an `adapt` repo has no
+   Makefile, so `make` alone left a machine that could build the document with no rung 1).
+   In an Overleaf-synced (`adapt`) repo the build leaves aux files (`.aux`, `.log`, `.fls`,
+   `.fdb_latexmk`, the PDF) that its `.gitignore` may not cover: build in a scratch copy, or
+   keep them out of every commit — pushed, they land in the Overleaf project. A failure here
+   (a missing TeX package) is not a setup failure; log it and drop to rung 2.
 2. Ask the user to compile on Overleaf (after §5's wiring) and confirm it builds without
    errors.
 

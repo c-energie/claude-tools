@@ -27,9 +27,13 @@ Rules:
 - **Ask before every commit and push.** In `adapt` mode the repo is live on Overleaf: a
   push followed by "Pull GitHub changes into Overleaf" is what makes a change real there.
 - You cannot see a rendered PDF. What you can check: balanced braces, every
-  `\subfile`/`\input`/`\include`/`\includegraphics`/`\ref` target exists. If the user has
-  latexmk (`make` in the document repo), use it; otherwise ask them to recompile on Overleaf
-  after each section and report errors back.
+  `\subfile`/`\input`/`\include`/`\includegraphics`/`\ref` target exists. If `check` showed
+  `[ok] latexmk`, build locally: `make` only if the repo has a `Makefile` and `check` showed
+  `[ok] make`, otherwise `latexmk -pdf -interaction=nonstopmode -halt-on-error <root>.tex` with
+  the root `.tex` (an adopted Overleaf repo has no Makefile, and `make` is optional — #89).
+  The build leaves aux files (`.aux`, `.log`, `.fls`, `.fdb_latexmk`, the PDF) in a repo that
+  syncs to Overleaf: build in a scratch copy, or keep them out of every commit. With no
+  latexmk, ask the user to recompile on Overleaf after each section and report errors back.
 
 ## What is required, and what is not
 
@@ -88,7 +92,7 @@ bibliography location, whether a glossary exists, `\chapter` vs `\section`.
 4. **Labels.** For figures this section's notebooks will (re)generate, the label must be
    `Fig: <stem>`. Renaming a label means updating every `\ref`/`\cref` to it — grep the
    whole repo. Leave figures nobody will regenerate alone.
-5. **Prove it.** Recompile (local `make` or Overleaf). Then, from the analysis repo,
+5. **Prove it.** Recompile (the local build from Rules, or Overleaf). Then, from the analysis repo,
    `uv run notebook-skeleton new <Name> <notebook>` and fill in its figure cell to save one
    figure for this section. (If `/project-workspace:adapt-existing-analysis` will bring this section's real
    notebooks in later, delete this one then.) Confirm the PNG landed in
