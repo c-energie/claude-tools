@@ -154,10 +154,10 @@ All from the analysis repo, `<document>/<analysis>/`, unless said otherwise.
     repo has no `init.py`, it deletes itself after running.
   - **Document repo, either:** `layout.toml`, `.gitignore`,
     `Sections/Example/Figures/example_scatter.png`, `Sections/Example/tables.tex` (#10) and
-    an untracked `figures_manifest.json` at the document root (#91), plus `setup-nested.sh` (and `.gitattributes`, if the document repo had none) when §3's
+    `figures_manifest.json` at the document root (#91; untracked on the first run), plus `setup-nested.sh` (and `.gitattributes`, if the document repo had none) when §3's
     step printed `added` or `updated an outdated setup-nested.sh in …`. An example figure already committed
-    regenerates byte-identical: no change to the PNG or `tables.tex` is then expected, not a
-    failed proof.
+    regenerates byte-identical: no change to the PNG, `tables.tex` or a committed manifest's
+    entry is then expected, not a failed proof.
 
   The manifest is at the document root, not in the analysis repo's `figures_html/`, since
   analysis-template ADR-0003: `doc_analysis` writes a document's manifest into the document
