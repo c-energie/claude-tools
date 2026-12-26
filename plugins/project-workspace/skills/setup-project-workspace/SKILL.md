@@ -47,7 +47,8 @@ Look at the root:
 
 - **`.claude/workspace.json` with `members`** → already set up. Say what it lists
   (`SETUP document --all`), offer `track` if `.git` is missing, and otherwise route: a new
-  document → add-document, analysis for one → add-analysis, a code repo →
+  document → add-document, analysis for one → add-analysis (turning a nested analysis into
+  a workspace analysis, `SETUP convert-analysis`, is add-analysis §6 too), a code repo →
   [Adding a code repo](#adding-a-code-repo). Members listed but missing on disk (a fresh
   clone of the root) → [Restoring the members](#restoring-the-members). A `workspace.toml` still beside it
   is a leftover: `SETUP migrate` says so, and it is deleted by hand once compared.

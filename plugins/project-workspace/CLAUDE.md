@@ -41,6 +41,15 @@ Outside the context stack, like `devhub` and `skills`: it owns `workspace.json`'
   writing-template's `setup-nested.sh`; `describe` reads it from there. Only the CLAUDE.md
   documents table (`describe(doc, state)`) falls back to the recorded member when
   `layout.toml` is not on disk (#93); a caller that acts on the analysis never does.
+- **`convert-analysis` is the one way back out of nesting** (#92): `<doc>/<a>` becomes the
+  workspace analysis `<a>` — always the last segment, at the top level, because doc_analysis
+  names a nested analysis by its directory and a workspace one by its member `dir`, and that
+  name is the owner on every manifest entry it wrote. It **renames** the directory (never a
+  copy, never `shutil.move`, never a re-clone: the gitignored outputs are the research), and
+  it is the only step that edits what `setup-nested.sh` wrote — `layout.toml` and its
+  `.gitignore` line, removed whole, since `setup-nested.sh` has no way back. A dry run unless
+  `--apply`; every stop (target exists, not a nested member, tracked changes in either repo,
+  a `pyproject.toml` or manifest it cannot splice and parse back) comes before the first change.
 - **`adopt` infers a member's `kind` from content, never from a name** (ADR 0002): a
   `layout.toml`, `Sections/` or root `.tex` file is a document, analysis-template's
   `doc_analysis` package beside a `pyproject.toml` an analysis repo, anything else code. It
@@ -61,7 +70,7 @@ Outside the context stack, like `devhub` and `skills`: it owns `workspace.json`'
   `migrate` (`MIGRATE_FIRST`). Nothing writes both files.
 - **Nesting is `setup-nested.sh`'s job, not the plugin's.** `add-analysis` and `migrate` call
   the document repo's own copy; never reimplement it here. A change to nesting goes to
-  writing-template first.
+  writing-template first. (Un-nesting is `convert-analysis`'s, above.)
 - **Scripts never locate the workspace from their own path.** They run from the plugin cache,
   so the root is `default_root()`: the nearest directory at or above the current one holding
   `.claude/workspace.json` (or, until migrated, `workspace.toml`; the nearer wins), else the
