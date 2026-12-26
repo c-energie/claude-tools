@@ -186,6 +186,34 @@ test('INDEX.md under docs/threads is regenerated with the new thread, and old gi
   assert.doesNotMatch(index, /Archived/);
 });
 
+// #87: on Windows with core.autocrlf=true every checked-out thread is CRLF. fmScalar could not
+// match a front-matter line ending in \r, so audience: was dropped and title: fell back to the H1
+// on every regeneration. The acceptance test is byte-identical output for a CRLF and an LF copy.
+test('a CRLF checkout of the same threads gives the same INDEX.md as the LF one', () => {
+  const threadsLF = {
+    '2026-10-27-working.md': '---\ntitle: "Quoted title"\naudience: working\n---\n\n# H1 that must not win\n\nbody\n',
+    '2026-10-28-team.md': '---\ntitle: Team topic\naudience: team\n---\n\nbody\n',
+    '2026-10-29-none.md': '# Heading only\n\nbody\n',
+  };
+  const build = (eol) => {
+    const root = scratch();
+    const threads = deep(root, 'docs', 'threads');
+    for (const [f, body] of Object.entries(threadsLF)) writeFileSync(join(threads, f), body.replace(/\n/g, eol));
+    const r = spawnSync(process.execPath, [INDEX, root, '--dir', 'docs/threads'], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r;
+  };
+  const lf = build('\n');
+  const crlf = build('\r\n');
+  assert.equal(crlf.stdout, lf.stdout);
+  assert.match(crlf.stdout, /Quoted title · audience: working · /);
+  assert.match(crlf.stdout, /Team topic · audience: team · /);
+  assert.doesNotMatch(crlf.stdout, /H1 that must not win/);
+  assert.doesNotMatch(crlf.stdout, /\r/);
+  // Only the thread that genuinely declares none is counted — the CRLF ones used to be too.
+  assert.match(crlf.stderr, /^1 thread\(s\) declare no audience/m);
+});
+
 function writeGists(obj) {
   const f = join(scratch(), 'g.json');
   writeFileSync(f, JSON.stringify(obj));
