@@ -52,8 +52,11 @@ bibliography location, whether a glossary exists, `\chapter` vs `\section`.
 
 1. **Survey.** List the root `.tex`, how sections are pulled in (`\subfile`/`\input`/`\include`),
    where figures live, every `\graphicspath` (and which file it is in), every
-   `\includegraphics` that uses a path or extension, and whether the preamble already
-   defines `\width` and loads `float` (step 3 needs both). Report it as a table and agree
+   `\includegraphics` that uses a path or extension, whether the preamble already
+   defines `\width` and loads `float` (step 3 needs both), and whether the body is
+   two-column — a `twocolumn` class option, a `\twocolumn` command, a `multicols`
+   environment, or a journal/conference class that is two-column by default (step 3's
+   `\width` must then fit a column, not the page). Report it as a table and agree
    with the user which section to do first — pick one that will get generated figures soonest.
 2. **Move one section.**
    ```bash
@@ -84,11 +87,18 @@ bibliography location, whether a glossary exists, `\chapter` vs `\section`.
    `\graphicspath`:
    ```latex
    \usepackage{float}
-   \providecommand{\width}{0.95\textwidth}
+   \providecommand{\width}{0.95\linewidth}
    ```
+   `\linewidth`, not `\textwidth`: in single-column text the two are equal, but in a
+   two-column body (`twocolumn`, `multicols`, most journal and conference classes — the
+   common case for an adopted paper) `\textwidth` is the whole page, so a
+   `0.95\textwidth` figure is nearly twice its column and overflows it (#90). `\linewidth`
+   is the width of the column the figure sits in, so the one default fits both; if the
+   survey found a two-column body, this is what keeps it inside its column.
    `\providecommand` leaves an existing `\width` alone — if the survey found the class or
-   preamble already defines one, check with the user that it is a width (a length or
-   `\textwidth` fraction), because every generated figure will be sized by it.
+   preamble already defines one, check with the user that it is a width (a length or a
+   `\linewidth` fraction — one written against `\textwidth` overflows a two-column body
+   the same way), because every generated figure will be sized by it.
 4. **Labels.** For figures this section's notebooks will (re)generate, the label must be
    `Fig: <stem>`. Renaming a label means updating every `\ref`/`\cref` to it — grep the
    whole repo. Leave figures nobody will regenerate alone.
