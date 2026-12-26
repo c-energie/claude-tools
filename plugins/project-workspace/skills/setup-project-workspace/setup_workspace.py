@@ -1670,7 +1670,9 @@ def feeding_analyses(state, doc):
 def cmd_document(args):
     """Print the document a skill should act on, or every document with --all, as JSON.
     Here rather than in describe(): only this step's readers need the workspace analyses,
-    and describe() is per document, without the state they are found in."""
+    and describe() is per document. describe() is called without the state on purpose: its
+    state is only the documents table's workspace.json fallback (#93), and this step's
+    readers act on the analysis, so they need it on disk."""
     state = read_state()
 
     def shown(doc):
