@@ -29,7 +29,7 @@ file alone). Otherwise (or with only a
 `/project-workspace:setup-project-workspace`, then `/project-workspace:add-document`.
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" <step> [flags]
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" <step> [flags]
 ```
 
 Abbreviated `SETUP <step>`; `--dry-run` goes before `<step>`. Never commit or push without

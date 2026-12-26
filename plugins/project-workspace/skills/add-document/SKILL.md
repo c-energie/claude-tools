@@ -18,7 +18,7 @@ first.
 Mechanical work is `setup_workspace.py`, shared with setup-project-workspace:
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" <step> [flags]
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" <step> [flags]
 ```
 
 Abbreviated `SETUP <step>`; `--dry-run` goes before `<step>`. Never commit or push without

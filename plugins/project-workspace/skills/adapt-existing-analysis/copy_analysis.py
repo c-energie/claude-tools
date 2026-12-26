@@ -27,9 +27,11 @@ Run with uv so no system Python is needed:
 
     uv run --no-project --python 3.12 path/to/copy_analysis.py --root <workspace> plan --source ../old-analysis
 
-The script ships in the project-workspace@c-energie plugin, so the skill passes --root (its
-${CLAUDE_PROJECT_DIR}). Without it, the root is setup_workspace.py's: the nearest directory
-at or above the current one holding .claude/workspace.json, else the current directory.
+The script ships in the project-workspace@c-energie plugin, so it never looks for the
+workspace beside itself. Without --root, the root is setup_workspace.py's: the nearest
+directory at or above the current one holding .claude/workspace.json, else the current
+directory -- and on that last guess, its creation_guard() refuses while the guess differs
+from $CLAUDE_PROJECT_DIR (#88). The skill leaves --root out, so the root follows a /cd.
 
 Stdlib only.
 """
@@ -539,6 +541,13 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.root:
         set_root(args.root)
+    else:
+        # `plan --analysis-dir` needs no workspace.json, and writes .setup/ under the root
+        # all the same: a guessed root that is not the session's folder stops here (#88).
+        setup_workspace.set_root(ROOT)
+        refused = setup_workspace.creation_guard(args.step)
+        if refused:
+            sys.exit(refused)
     return {"plan": cmd_plan, "copy": cmd_copy, "verify": cmd_verify}[args.step](args)
 
 

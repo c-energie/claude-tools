@@ -63,12 +63,19 @@ Outside the context stack, like `devhub` and `skills`: it owns `workspace.json`'
   the document repo's own copy; never reimplement it here. A change to nesting goes to
   writing-template first.
 - **Scripts never locate the workspace from their own path.** They run from the plugin cache,
-  so every SKILL.md passes `--root "${CLAUDE_PROJECT_DIR}"`, and without `--root` a script uses
-  `default_root()`: the nearest directory at or above the current one holding
+  so the root is `default_root()`: the nearest directory at or above the current one holding
   `.claude/workspace.json` (or, until migrated, `workspace.toml`; the nearer wins), else the
-  current directory. A new script follows the same `default_root()` / `set_root()` pattern; a
-  module constant derived from `ROOT` must be reassigned in `set_root()` or `--root` silently
-  misses it.
+  current directory. `--root` is an override only. **No SKILL.md passes
+  `--root "${CLAUDE_PROJECT_DIR}"`** (#88): that variable keeps the session's start folder
+  after a `/cd`, so every step ran one level too high; `RootFollowsCd` fails on it. The one
+  exception is `setup-observer`, whose hook writes under `$CLAUDE_PROJECT_DIR`.
+  Before a workspace exists the current directory is a guess, so a step that creates one
+  (`CREATING_STEPS`: `init`, `adopt`; and every `copy_analysis.py` step, which writes `.setup/`)
+  goes through `creation_guard()`: no marker at the root, no `--root`, and a
+  `CLAUDE_PROJECT_DIR` that is another folder → it refuses naming both, and the skill asks the
+  user. A new step that writes where no workspace yet is joins `CREATING_STEPS`.
+  A new script follows the same `default_root()` / `set_root()` pattern; a module constant
+  derived from `ROOT` must be reassigned in `set_root()` or `--root` silently misses it.
 - **`find_workspace()` is a Python PORT of context-kit-core's `findWorkspace()`
   (`scripts/workspace.mjs`, #47), not a copy**: a skill can only call scripts in its own plugin,
   and `check-plugin.mjs`'s drift rule cannot compare Python with Node. Same rules — nearest

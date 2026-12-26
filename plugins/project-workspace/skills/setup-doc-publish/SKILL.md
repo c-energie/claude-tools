@@ -9,7 +9,7 @@ description: Publish one document with doc-publish — a queryable corpus, a Not
 reality disagree, so the maintainer can fix the guide.
 
 doc-publish is set up **per document**. Find the document:
-`uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" document`
+`uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" document`
 prints it as JSON — the one this session is inside, else the only one; with several it lists
 them: ask, then pass `--document <name>`. Below, `<writing_dir>` is its `path`,
 `<analysis_dir>` its `analysis_path` (a nested analysis) and `workspace_analyses` the
@@ -52,7 +52,7 @@ Ask before every commit, push, Notion sync and `publish`.
 ## 1. Install
 
 **With an analysis repo:**
-`uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" sync --document <name> --extra publish`
+`uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" sync --document <name> --extra publish`
 — records `publish` among the document's extras in `.claude/workspace.json` and syncs with all of
 them (a bare `uv sync` would uninstall the others). Then
 `cd <analysis_dir> && uv run doc-publish --help`.

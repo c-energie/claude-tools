@@ -26,12 +26,20 @@ now or any time later. There is no Python at the workspace root.
 All mechanical work is done by `setup_workspace.py` beside this file, through uv:
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" <step> [flags]
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/setup_workspace.py" <step> [flags]
 ```
 
 Abbreviated `SETUP <step>`. Every step takes `--dry-run` (before `<step>`). Stop on the first
 failed step, diagnose, fix, re-run it: every step is safe to re-run. Never commit or push
 without asking.
+
+The workspace is found from the current directory: the nearest folder at or above it holding
+`.claude/workspace.json`, else the current directory itself. So run every step from the
+workspace (or anywhere inside it), not from wherever the session started; a `/cd` is followed.
+Before a workspace exists that is only a guess, so `init` and `adopt` refuse when the current
+directory is not the folder the session started in, and print both paths. Then **ask the user
+which folder is the workspace** and re-run the step with `--root [chosen folder]` (before
+`<step>`), and keep passing that `--root` until `init` has written the workspace there.
 
 ## 0. Which branch
 

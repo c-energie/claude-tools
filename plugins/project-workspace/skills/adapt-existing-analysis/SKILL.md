@@ -24,7 +24,7 @@ and as it is; all work happens on the copies inside `<analysis_dir>/`.
 
 ## Setup
 
-Find the document: `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" document`
+Find the document: `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" document`
 prints it as JSON — the one this session is inside, else the only one; with several it
 lists them: ask, then pass `--document <name>` to it and to `COPY plan`. Below,
 `<writing_dir>` is its `path` and `<analysis_dir>` its `analysis_path`. A null
@@ -33,11 +33,14 @@ lists them: ask, then pass `--document <name>` to it and to `COPY plan`. Below,
 Read `<analysis_dir>/AGENTS.md`: it is the authority on the saver conventions.
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/copy_analysis.py" --root "${CLAUDE_PROJECT_DIR}" <step>
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/copy_analysis.py" <step>
 ```
 
-Abbreviated `COPY <step>`. The plan lives in `.setup/analysis-import/plan.json`
-(gitignored). To re-plan from scratch, delete `.setup/analysis-import/` and any
+Abbreviated `COPY <step>`. Both scripts find the workspace from the current directory, so
+run them from inside it. If `COPY` refuses because no workspace is there and the current
+directory is not the folder the session started in, it prints both: ask the user which folder
+is the workspace and pass `--root [chosen folder]` (before `<step>`). The plan lives in
+`.setup/analysis-import/plan.json` (gitignored). To re-plan from scratch, delete `.setup/analysis-import/` and any
 `.setup/analysis-source/` clone: both are scaffolding, never the original.
 
 Sections are named after the document's `Sections/` tree, so adapt the document first
@@ -82,7 +85,7 @@ that the pin is outside the range, or could not check it, or there is no `.pytho
 1. Pick a version inside the source's `requires-python`, preferring its `.python-version`.
    Confirm it with the user.
 2. In `<analysis_dir>/`, `uv python pin <version>`, then re-sync:
-   `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" sync --document <name>`
+   `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" sync --document <name>`
    (it passes every extra the document records; a bare `uv sync` removes the others).
    Commit the new `.python-version` in the analysis repo (ask).
 3. Do this **before** step 3: the copies' dependencies go into the re-pinned venv.

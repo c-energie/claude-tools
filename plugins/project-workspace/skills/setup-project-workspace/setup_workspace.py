@@ -46,9 +46,12 @@ Run with uv so no system Python is needed:
     uv run --no-project --python 3.12 path/to/setup_workspace.py --root <workspace> check
 
 The script ships in the project-workspace@c-energie plugin, nowhere near the workspace, so
-the skill passes --root (its ${CLAUDE_PROJECT_DIR}). Without it, the root is the nearest
+it never looks for the workspace beside itself. Without --root, the root is the nearest
 directory at or above the current one holding .claude/workspace.json (or, until it is
-migrated, workspace.toml), else the current directory.
+migrated, workspace.toml), else the current directory. The skills leave --root out (#88):
+${CLAUDE_PROJECT_DIR} stays on the session's start folder after a /cd. Because the current
+directory alone is a guess before any workspace exists, `init` and `adopt` refuse while that
+guess differs from $CLAUDE_PROJECT_DIR, until --root names the folder.
 
 Stdlib only.
 """
@@ -128,6 +131,39 @@ def default_root():
         next((d for d in (here, *here.parents) if (d / LEGACY_FILE).is_file()), None)) if d]
     # Both are ancestors of `here`, so the one with more parts is the nearer.
     return max(candidates, key=lambda d: len(d.parts)) if candidates else here
+
+
+# The steps that make a folder a workspace: they write .claude/workspace.json where none is.
+# `migrate` is not one -- it needs a workspace.toml, which default_root() found by walking up.
+CREATING_STEPS = ("init", "adopt")
+
+
+def same_folder(a, b):
+    """Whether two paths name one folder. normcase, because on Windows CLAUDE_PROJECT_DIR and
+    the current directory can differ in case only, and that is not a different folder."""
+    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+
+
+def creation_guard(step):
+    """Why `step` must not run on the root default_root() guessed, or None (#88).
+
+    The skills stopped passing --root "${CLAUDE_PROJECT_DIR}": that variable keeps the folder
+    the session started in after a /cd, so every step ran one level too high. The walk up from
+    the current directory follows /cd, and once a workspace exists it is the right answer from
+    anywhere inside it. Before one exists, though, the current directory is the only signal and
+    can be wrong (the agent cd'd into a member, or the user /cd'd into a parent), so a step
+    that would create the workspace where nothing marks it refuses while that guess and
+    CLAUDE_PROJECT_DIR disagree, naming both. main() calls it for CREATING_STEPS and only
+    without --root; copy_analysis.py for its steps, which write .setup/ under the root."""
+    if STATE_FILE.exists() or LEGACY_STATE_FILE.is_file():
+        return None
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not project or same_folder(project, ROOT):
+        return None
+    return (f"Not sure which folder is the workspace, so nothing was written:\n"
+            f"  current directory:  {ROOT}\n"
+            f"  session started in: {Path(project).resolve()}  (CLAUDE_PROJECT_DIR)\n"
+            f"Ask which one is the workspace, then re-run `{step}` with --root [that folder].")
 
 
 def set_root(root):
@@ -2414,7 +2450,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dry-run", action="store_true", help="print what would run; change nothing")
     ap.add_argument("--root", help="the workspace root (default: the nearest directory holding "
-                    ".claude/workspace.json or an unmigrated workspace.toml, else the current one)")
+                    ".claude/workspace.json or an unmigrated workspace.toml, else the current "
+                    "one; init and adopt refuse that last guess if it is not $CLAUDE_PROJECT_DIR)")
     sub = ap.add_subparsers(dest="step", required=True)
 
     p = sub.add_parser("check")
@@ -2493,6 +2530,10 @@ def main(argv=None):
     DRY_RUN = args.dry_run
     if args.root:
         set_root(args.root)
+    elif args.step in CREATING_STEPS:
+        refused = creation_guard(args.step)
+        if refused:
+            sys.exit(refused)
     if args.step == "add-member" and not args.dir:
         try:
             args.dir = checked_name(args.repo.rstrip("/").split("/")[-1].removesuffix(".git"))

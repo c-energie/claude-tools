@@ -8,7 +8,7 @@ description: Adapt an existing LaTeX document to the conventions the figure tool
 **First, invoke `/project-workspace:setup-observer`** (once per session): it records where this guide and
 reality disagree, so the maintainer can fix the guide.
 
-Find the document: `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" document`
+Find the document: `uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" document`
 prints it as JSON — the one this session is inside, else the only one; with several it lists
 them: ask, then pass `--document <name>`. Below, `<writing_dir>` is its `path`,
 `<analysis_dir>` its `analysis_path`, and the mode is `import` if

@@ -6,6 +6,7 @@ test drives a real throwaway git repository, so git must be on PATH.
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -1607,6 +1608,118 @@ class FindsTheRoot(unittest.TestCase):
             sw.main(["--root", str(self.tmp), "check"])
         self.assertEqual(seen, {"root": self.tmp, "state": self.tmp / ".claude" / "workspace.json",
                                 "setup": self.tmp / ".setup"})
+
+
+class RootFollowsCd(unittest.TestCase):
+    """#88: the skills no longer pin --root to ${CLAUDE_PROJECT_DIR}, which stays on the
+    session's start folder after a /cd. The root comes from the current directory, and a step
+    that would create a workspace on that guess refuses while it differs from the start folder.
+
+    Each test runs a step as the skill now does -- no --root, the root resolved at "import"
+    from a patched current directory -- with CLAUDE_PROJECT_DIR set as Claude Code sets it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        saved = sw.ROOT
+        self.addCleanup(sw.set_root, saved)
+        patcher = mock.patch.object(sw, "DRY_RUN", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.parent = self.tmp / "parent"
+        self.ws = self.parent / "ws"
+        self.ws.mkdir(parents=True)
+
+    def step(self, cwd, *argv, project=None):
+        """main(argv) from `cwd`, with CLAUDE_PROJECT_DIR = `project` (unset when None)."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        if project is not None:
+            env["CLAUDE_PROJECT_DIR"] = str(project)
+        out = io.StringIO()
+        with mock.patch.dict(sw.os.environ, env, clear=True), \
+                mock.patch.object(sw.Path, "cwd", return_value=cwd), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            sw.set_root(sw.default_root())
+            code = sw.main(list(argv))
+        self.out = out.getvalue()
+        return code
+
+    def make_workspace(self, root):
+        (root / ".claude").mkdir(parents=True, exist_ok=True)
+        (root / ".claude" / "workspace.json").write_text(
+            json.dumps({"schema": 1, "name": root.name, "members": [
+                {"dir": "thesis", "repo": "o/thesis", "kind": "document", "name": "thesis"}]}),
+            encoding="utf-8")
+        (root / "thesis" / "Sections").mkdir(parents=True, exist_ok=True)
+
+    def test_after_a_cd_document_reports_the_folder_moved_to(self):
+        self.make_workspace(self.ws)
+        self.step(self.ws, "document", "--all", project=self.parent)
+        self.assertEqual(json.loads(self.out)[0]["path"],
+                         (self.ws / "thesis").as_posix())
+        self.assertFalse((self.parent / ".setup").exists())
+
+    def test_from_a_subdirectory_the_walk_up_finds_the_workspace(self):
+        self.make_workspace(self.ws)
+        self.step(self.ws / "thesis" / "Sections", "document", project=self.parent)
+        self.assertEqual(json.loads(self.out)["path"], (self.ws / "thesis").as_posix())
+
+    def test_init_in_an_existing_workspace_needs_no_root_from_a_subdirectory(self):
+        # Once a workspace exists the guess is no guess: re-running init from inside it,
+        # whatever CLAUDE_PROJECT_DIR says, keeps it and refuses nothing.
+        self.make_workspace(self.ws)
+        self.assertEqual(self.step(self.ws / "thesis", "init", project=self.parent), 0)
+        self.assertIn("keeping it", self.out)
+
+    def test_init_refuses_when_the_guess_is_not_the_session_folder(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.step(self.ws, "init", project=self.parent)
+        message = str(caught.exception)
+        self.assertIn(str(self.ws), message)
+        self.assertIn(str(self.parent), message)
+        self.assertIn("--root", message)
+        self.assertEqual(sorted(p.name for p in self.parent.rglob("*")), ["ws"],
+                         "a refused init writes nothing, in either folder")
+
+    def test_adopt_refuses_the_same_way(self):
+        (self.ws / "thesis" / ".git").mkdir(parents=True)
+        (self.ws / "thesis" / "main.tex").write_text("x", encoding="utf-8")
+        with self.assertRaises(SystemExit) as caught:
+            self.step(self.ws, "adopt", "--yes", project=self.parent)
+        self.assertIn(str(self.parent), str(caught.exception))
+        self.assertFalse((self.ws / ".claude").exists())
+        self.assertFalse((self.parent / ".claude").exists())
+
+    def test_init_with_an_explicit_root_succeeds_there(self):
+        self.assertEqual(self.step(self.ws, "--root", str(self.ws), "init", project=self.parent), 0)
+        self.assertTrue((self.ws / ".claude" / "workspace.json").is_file())
+        self.assertFalse((self.parent / ".claude").exists())
+
+    def test_init_as_before_when_the_session_folder_is_unset_or_the_same(self):
+        for case, project in (("unset", None), ("same", self.ws)):
+            with self.subTest(case):
+                shutil.rmtree(self.ws / ".claude", ignore_errors=True)
+                self.assertEqual(self.step(self.ws, "init", "--name", "w", project=project), 0)
+                self.assertEqual(json.loads((self.ws / ".claude" / "workspace.json")
+                                            .read_text(encoding="utf-8"))["name"], "w")
+
+    def test_a_workspace_json_another_owner_wrote_anchors_the_root(self):
+        # setup-connectors may make workspace.json first; it marks the folder as much as ours.
+        (self.ws / ".claude").mkdir()
+        (self.ws / ".claude" / "workspace.json").write_text('{"connections": {}}', encoding="utf-8")
+        self.assertEqual(self.step(self.ws / "sub", "init", project=self.parent), 0)
+        self.assertEqual(json.loads((self.ws / ".claude" / "workspace.json")
+                                    .read_text(encoding="utf-8"))["members"], [])
+
+    def test_no_skill_pins_the_root_to_the_session_folder(self):
+        # The cause of #88. The observer is the one exception: its hook writes under
+        # $CLAUDE_PROJECT_DIR, so its --root must say the same.
+        skills = Path(sw.__file__).resolve().parents[1]
+        for skill in sorted(skills.glob("*/SKILL.md")):
+            if skill.parent.name == "setup-observer":
+                continue
+            with self.subTest(skill.parent.name):
+                self.assertNotIn('--root "${CLAUDE_PROJECT_DIR}"', skill.read_text(encoding="utf-8"))
 
 
 def git(*args, cwd):
