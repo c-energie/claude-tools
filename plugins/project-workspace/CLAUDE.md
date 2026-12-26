@@ -38,7 +38,9 @@ Outside the context stack, like `devhub` and `skills`: it owns `workspace.json`'
   and only to name `kind: "document"` members. A nested analysis is recorded as a member
   (`dir: "<doc>/<analysis>"`, `documents: ["<doc>"]`) so the workspace can be restored from
   `members` alone, but **where it lives is still `layout.toml`'s to say** — owned by
-  writing-template's `setup-nested.sh`; `describe` reads it from there.
+  writing-template's `setup-nested.sh`; `describe` reads it from there. Only the CLAUDE.md
+  documents table (`describe(doc, state)`) falls back to the recorded member when
+  `layout.toml` is not on disk (#93); a caller that acts on the analysis never does.
 - **`adopt` infers a member's `kind` from content, never from a name** (ADR 0002): a
   `layout.toml`, `Sections/` or root `.tex` file is a document, analysis-template's
   `doc_analysis` package beside a `pyproject.toml` an analysis repo, anything else code. It
