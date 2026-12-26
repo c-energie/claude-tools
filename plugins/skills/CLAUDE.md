@@ -58,7 +58,11 @@ only edits this marketplace's plugins is `update-plugin`'s job, in context-kit-c
   other (`--help` and `--dry-run` on a `.py` and a `.mjs` from one spec is the test). There is
   no TOML in the node skeleton, on purpose: node has no built-in parser, and the scaffold rejects
   a `.mjs` script owning a `.toml` state file rather than take a dependency.
-- **`--root` is required in a plugin-shipped script**: it sits in the plugin's install
-  directory, so its location says nothing about the project, and defaulting to the cwd would
-  write into wherever the agent happened to be.
+- **A plugin-shipped script never takes its root from where it sits, nor from
+  `--root "${CLAUDE_PROJECT_DIR}"`** (claude-tools #88: that variable keeps the session's start
+  folder after a `/cd`, so every step ran one level too high). Without `--root` it walks up from
+  the cwd to the nearest directory holding a marker (`stateFile`, or `existingState.files`),
+  else takes the cwd — and refuses that bare guess while it is not `$CLAUDE_PROJECT_DIR`,
+  naming both, because the agent may have cd'd anywhere. Same rule as project-workspace's
+  `creation_guard()`; the observer is the exception (above), since its hook writes there.
 - No shared script copies: nothing here calls `workspace.mjs` or `dates.mjs`.

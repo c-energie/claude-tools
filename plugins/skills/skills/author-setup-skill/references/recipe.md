@@ -16,7 +16,11 @@ specifics.
 1. **The skill does the interview and the judgement; a script does the mechanics.** One
    dependency-free script per skill: stdlib Python run with `uv run --no-project --python 3.12`
    so no system Python is needed, or node built-ins only where node is already the plugin's
-   language. A plugin-shipped script is told the project with `--root "${CLAUDE_PROJECT_DIR}"`. It has named steps; each step is **re-runnable** (reuses what exists,
+   language. A plugin-shipped script finds the project from the current directory — the nearest folder
+   holding its state, else the current one — with `--root` as the override, never
+   `--root "${CLAUDE_PROJECT_DIR}"`, which stays on the session's start folder after a `/cd`.
+   Before any state exists the current directory is a guess, so a step that would create state
+   refuses while it differs from `$CLAUDE_PROJECT_DIR`, naming both, and the skill asks. It has named steps; each step is **re-runnable** (reuses what exists,
    refuses rather than overwrites), takes `--dry-run`, and stops on the first failure with the
    fix in the message.
 2. **A state file shared between skills.** Setup writes it once (`workspace.toml`); every later

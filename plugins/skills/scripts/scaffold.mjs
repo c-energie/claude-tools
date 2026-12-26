@@ -16,10 +16,12 @@
 // Repo-local (--out): both files go into [repo]/.claude/skills/[skill]/, the script beside its
 // SKILL.md, and the script's --root defaults to the repo three levels above it.
 // Plugin-shipped (--plugin, instead of --out): SKILL.md goes to [plugin]/skills/[skill]/ and the
-// script to [plugin]/scripts/, called as ${CLAUDE_PLUGIN_ROOT}/scripts/… --root
-// "${CLAUDE_PROJECT_DIR}". There --root is required: the script cannot know which project it
-// is setting up from where it sits, and guessing the cwd writes into whatever directory the
-// agent happened to be in.
+// script to [plugin]/scripts/, called as ${CLAUDE_PLUGIN_ROOT}/scripts/… with no --root. Where
+// the script sits says nothing about the project, so without --root it walks up from the cwd to
+// the nearest directory holding the state file (or a joined record's files), else takes the cwd
+// — and on that last guess refuses while it differs from $CLAUDE_PROJECT_DIR, naming both. Not
+// --root "${CLAUDE_PROJECT_DIR}": that variable keeps the session's start folder after a /cd,
+// which ran every step one level too high (claude-tools #88).
 //
 // State is one of two shapes (spec.stateFile xor spec.existingState):
 //   owned  — stateFile `x.json` or `x.toml`: a file this setup creates; missing means "not set up".
@@ -218,14 +220,23 @@ function validate(s) {
 const TODO = 'TODO(author)';
 const lc = (v) => `${v[0].toLowerCase()}${v.slice(1)}`;
 
-/** How the SKILL.md (and the script's own docs) invoke the script, per language and mode. A
- *  plugin-shipped script names the project explicitly; a repo-local one finds it from its own
- *  location, so the command stays short. */
+/** How the SKILL.md (and the script's own docs) invoke the script, per language and mode. No
+ *  --root in either: a repo-local script finds the project from its own location, a plugin one
+ *  from the cwd (rootDir), which follows a /cd where ${CLAUDE_PROJECT_DIR} does not (#88). */
 function runLine(s, ctx) {
   const path = ctx.plugin ? `"\${CLAUDE_PLUGIN_ROOT}/scripts/${s.script}"` : `.claude/skills/${s.skill}/${s.script}`;
-  const root = ctx.plugin ? ' --root "${CLAUDE_PROJECT_DIR}"' : '';
-  return `${ctx.lang === 'py' ? 'uv run --no-project --python 3.12' : 'node'} ${path}${root}`;
+  return `${ctx.lang === 'py' ? 'uv run --no-project --python 3.12' : 'node'} ${path}`;
 }
+
+/** What marks a project this setup has touched, for a plugin script's walk up from the cwd: the
+ *  state file it owns, or the files of the record it joins. */
+const markers = (s) => (s.stateFile ? [s.stateFile] : s.existingState.files);
+
+/** The --root paragraph of the generated script's docs, the same in both skeletons. */
+const ROOT_DOC_PLUGIN = '--root overrides the project. Without it: the nearest directory at or above the current one\n'
+  + 'holding the state, else the current directory, refused while that guess is not\n'
+  + '$CLAUDE_PROJECT_DIR (the folder the session started in): ask which, then pass --root.';
+const ROOT_DOC_LOCAL = '--root defaults to the repo this script sits in (three levels up); pass it to aim a copy at a scratch directory.';
 
 /** The description's trigger: the spec's own, else the observable condition its state gives. */
 function trigger(s) {
@@ -261,6 +272,12 @@ function skillMd(s, ctx) {
     '', '```bash', `${runLine(s, ctx)} <step> [flags]`, '```', '');
   L.push('Abbreviated below as `SETUP <step>`. Every step accepts `--dry-run` (before `<step>`); use it',
     'to show the user the plan before the first outward-facing step.', '');
+  // The other half of rootDir's refusal: the script cannot choose between the two folders, so
+  // the skill must send the question to the user rather than let the agent pick (#88).
+  if (ctx.plugin) L.push('The script finds the project from the current directory, so run it from inside the project.',
+    'Before any state exists, it refuses when the current directory is not the folder the session',
+    'started in, and prints both: **ask the user which folder is the project**, then re-run with',
+    '`--root [that folder]` (before `<step>`) until the state exists there.', '');
   L.push('Rules:',
     '- **Ask, don\'t guess** wherever the interview says ask. Offer the default in brackets.',
     '- **Ask before every commit and every push**, per repo. The script never commits.');
@@ -359,11 +376,9 @@ function pyScript(s, ctx) {
     'order. Each step is also runnable by hand, and each refuses rather than overwrites when its',
     'target already exists:', '', ...stepTable(s, '    '));
   L.push('', 'Run with uv so no system Python is needed:', '', `    ${runLine(s, ctx)} check`, '',
-    ctx.plugin ? '--root is required: this script ships in a plugin and cannot tell from where it sits which project it sets up.'
-      : '--root defaults to the repo this script sits in (three levels up); pass it to aim a copy at a scratch directory.',
-    '', 'Stdlib only.', '"""');
+    ctx.plugin ? ROOT_DOC_PLUGIN : ROOT_DOC_LOCAL, '', 'Stdlib only.', '"""');
   L.push(`import argparse
-import json
+import json${ctx.plugin ? '\nimport os' : ''}
 import shutil
 import subprocess
 import sys${s.stateFile?.endsWith('.toml') ? '\nimport tomllib' : ''}
@@ -372,6 +387,10 @@ from pathlib import Path
 `);
   if (!ctx.plugin) L.push(`# .claude/skills/${s.skill}/${s.script} -> the repo root, unless --root says otherwise
 DEFAULT_ROOT = Path(__file__).resolve().parents[3]
+`);
+  else L.push(`# What marks a project this setup has touched: without --root, the walk up from the cwd stops at
+# the nearest directory holding one.
+MARKERS = (${markers(s).map(pyStr).join(', ')},)
 `);
   L.push(`# Set from --root in main(), before any step runs.
 ROOT = None`);
@@ -460,11 +479,25 @@ def inside(path, root):
 def root_dir(given):
     """The project this run sets up, from --root.`);
   if (ctx.plugin) {
-    L.push(`    Required: a plugin-shipped script sits in the plugin's install directory, so where it is says
-    nothing about the project, and the cwd is wherever the agent happened to be."""
-    if given is None:
-        raise Refused('--root is required: pass --root "\${CLAUDE_PROJECT_DIR}", the project this sets up')
-    root = Path(given).expanduser().resolve()`);
+    L.push(`    A plugin-shipped script sits in the plugin's install directory, so where it is says nothing
+    about the project. Without --root: the nearest directory at or above the cwd holding a MARKER
+    (a /cd is followed, and inside a project set up already that is the answer), else the cwd.
+    That last is a guess -- the agent may have cd'd anywhere -- so it is refused while it is not
+    CLAUDE_PROJECT_DIR, the folder the session started in, rather than writing state into the
+    wrong one. Not CLAUDE_PROJECT_DIR alone: it stays put after a /cd."""
+    if given is not None:
+        root = Path(given).expanduser().resolve()
+    else:
+        here = Path.cwd().resolve()
+        root = next((d for d in (here, *here.parents) if any((d / m).exists() for m in MARKERS)), None)
+        project = os.environ.get("CLAUDE_PROJECT_DIR")
+        # normcase: on Windows the two can differ in case only, which is the same folder.
+        if root is None and project and \\
+                os.path.normcase(str(Path(project).resolve())) != os.path.normcase(str(here)):
+            raise Refused(f"which folder is the project? The current directory is {here}, the session "
+                          f"started in {Path(project).resolve()} (CLAUDE_PROJECT_DIR), and neither "
+                          "holds the state yet. Ask, then pass --root [that folder]")
+        root = root or here`);
   } else {
     L.push(`    Defaults to the repo this script sits in."""
     root = Path(given).expanduser().resolve() if given is not None else DEFAULT_ROOT`);
@@ -549,7 +582,7 @@ def cmd_check(args):
     global DRY_RUN, ROOT${s.stateFile ? ', STATE_FILE' : ''}
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="print what would run; change nothing")
-    ap.add_argument("--root", help=${pyStr(ctx.plugin ? 'the project to set up (required)' : 'the project to set up (default: the repo this script sits in)')})
+    ap.add_argument("--root", help=${pyStr(ctx.plugin ? 'the project to set up (default: the nearest directory holding the state, else the current one)' : 'the project to set up (default: the repo this script sits in)')})
     sub = ap.add_subparsers(dest="step", required=True)
 
     sub.add_parser("check", help="prerequisites, with the install command for anything missing")`);
@@ -648,13 +681,16 @@ Run with:
 
     ${jsTpl(runLine(s, ctx))} check
 
-${ctx.plugin ? '--root is required: this script ships in a plugin and cannot tell from where it sits which project it sets up.'
-    : '--root defaults to the repo this script sits in (three levels up); pass it to aim a copy at a scratch directory.'}
+${jsTpl(ctx.plugin ? ROOT_DOC_PLUGIN : ROOT_DOC_LOCAL)}
 
 Node built-ins only.\`;
 `);
   if (!ctx.plugin) L.push(`// .claude/skills/${s.skill}/${s.script} -> the repo root, unless --root says otherwise
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+`);
+  else L.push(`// What marks a project this setup has touched: without --root, the walk up from the cwd stops at
+// the nearest directory holding one.
+const MARKERS = [${markers(s).map(jsStr).join(', ')}];
 `);
   L.push('// Set from --root in main(), before any step runs.', 'let ROOT = null;');
   if (s.stateFile) L.push(`let STATE_FILE = null;  // join(ROOT, ${jsStr(s.stateFile)})`);
@@ -762,12 +798,29 @@ function write(path, text, { replace = false, root = ROOT } = {}) {
 }
 `);
   if (ctx.plugin) {
-    L.push(`/** The project this run sets up, from --root. Required: a plugin-shipped script sits in the
- *  plugin's install directory, so where it is says nothing about the project, and the cwd is
- *  wherever the agent happened to be. */
+    L.push(`/** The project this run sets up. A plugin-shipped script sits in the plugin's install directory,
+ *  so where it is says nothing about the project. Without --root: the nearest directory at or
+ *  above the cwd holding a MARKER (a /cd is followed, and inside a project set up already that
+ *  is the answer), else the cwd. That last is a guess — the agent may have cd'd anywhere — so it
+ *  is refused while it is not CLAUDE_PROJECT_DIR, the folder the session started in, rather
+ *  than writing state into the wrong one. Not CLAUDE_PROJECT_DIR alone: it stays put after a /cd. */
 function rootDir(given) {
-  if (given === undefined) throw new Refused('--root is required: pass --root "\${CLAUDE_PROJECT_DIR}", the project this sets up');
-  const root = resolve(expand(given));`);
+  let root = given === undefined ? undefined : resolve(expand(given));
+  if (root === undefined) {
+    const here = realpathSync(process.cwd());
+    for (let d = here; root === undefined; d = dirname(d)) {
+      if (MARKERS.some((m) => existsSync(join(d, m)))) root = d;
+      else if (dirname(d) === d) break;
+    }
+    const project = process.env.CLAUDE_PROJECT_DIR;
+    // Case-folded on Windows: the two can differ in case only, which is the same folder.
+    const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    const started = project && (existsSync(project) ? realpathSync(project) : resolve(project));
+    if (root === undefined && started && fold(started) !== fold(here)) {
+      throw new Refused(\`which folder is the project? The current directory is \${here}, the session started in \${started} (CLAUDE_PROJECT_DIR), and neither holds the state yet. Ask, then pass --root [that folder]\`);
+    }
+    root = root ?? here;
+  }`);
   } else {
     L.push(`/** The project this run sets up, from --root; defaults to the repo this script sits in. */
 function rootDir(given) {
@@ -836,7 +889,7 @@ function help() {
   const w = Math.max(...Object.keys(STEPS).map((k) => k.length)) + 2;
   const L = [USAGE, '', DOC, '', 'options:', '  --help       show this help and exit',
     '  --dry-run    print what would run; change nothing',
-    ${jsStr(`  --root ROOT  ${ctx.plugin ? 'the project to set up (required)' : 'the project to set up (default: the repo this script sits in)'}`)}, '', 'steps:'];
+    ${jsStr(`  --root ROOT  ${ctx.plugin ? 'the project to set up (default: the nearest directory holding the state, else the current one)' : 'the project to set up (default: the repo this script sits in)'}`)}, '', 'steps:'];
   for (const [name, st] of Object.entries(STEPS)) {
     L.push(\`  \${name.padEnd(w)}\${st.help}\`);
     for (const f of st.flags) L.push(\`  \${''.padEnd(w)}  \${metavar(f)}\${f.help ? \`  \${f.help}\` : ''}\`);
