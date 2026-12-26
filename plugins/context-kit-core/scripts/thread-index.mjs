@@ -156,7 +156,13 @@ function scan(dir, archived) {
     .filter((f) => f.endsWith('.md') && !SKIP.has(f))
     .sort()
     .map((f) => {
-      const text = readFileSync(join(abs, f), 'utf8');
+      // CRLF -> LF once, here, before any parsing. With `core.autocrlf=true` every thread in a
+      // Windows working copy is CRLF even though git stores LF, and fmScalar's `(.*)$` cannot
+      // match across the trailing \r — so every front-matter key read as missing: `audience:`
+      // was silently dropped from every line and `title:` fell back to the H1, on every
+      // save-thread (#87; four repros in two workspaces). Normalising at the one place a thread
+      // is read keeps every parser below LF-only, as readExistingIndex already is for INDEX.md.
+      const text = readFileSync(join(abs, f), 'utf8').replace(/\r\n?/g, '\n');
       const explicit = gists[f] ?? gists[`${dir}/${f}`] ?? {};
       const carried = existing.get(`${dir}/${f}`) ?? {};
       const meta = {
