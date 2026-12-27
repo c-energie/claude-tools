@@ -26,12 +26,20 @@ now or any time later. There is no Python at the workspace root.
 All mechanical work is done by `setup_workspace.py` beside this file, through uv:
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" <step> [flags]
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/setup_workspace.py" <step> [flags]
 ```
 
 Abbreviated `SETUP <step>`. Every step takes `--dry-run` (before `<step>`). Stop on the first
 failed step, diagnose, fix, re-run it: every step is safe to re-run. Never commit or push
 without asking.
+
+The workspace is found from the current directory: the nearest folder at or above it holding
+`.claude/workspace.json`, else the current directory itself. So run every step from the
+workspace (or anywhere inside it), not from wherever the session started; a `/cd` is followed.
+Before a workspace exists that is only a guess, so `init` and `adopt` refuse when the current
+directory is not the folder the session started in, and print both paths. Then **ask the user
+which folder is the workspace** and re-run the step with `--root [chosen folder]` (before
+`<step>`), and keep passing that `--root` until `init` has written the workspace there.
 
 ## 0. Which branch
 
@@ -39,7 +47,8 @@ Look at the root:
 
 - **`.claude/workspace.json` with `members`** → already set up. Say what it lists
   (`SETUP document --all`), offer `track` if `.git` is missing, and otherwise route: a new
-  document → add-document, analysis for one → add-analysis, a code repo →
+  document → add-document, analysis for one → add-analysis (turning a nested analysis into
+  a workspace analysis, `SETUP convert-analysis`, is add-analysis §6 too), a code repo →
   [Adding a code repo](#adding-a-code-repo). Members listed but missing on disk (a fresh
   clone of the root) → [Restoring the members](#restoring-the-members). A `workspace.toml` still beside it
   is a leftover: `SETUP migrate` says so, and it is deleted by hand once compared.

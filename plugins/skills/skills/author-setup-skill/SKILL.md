@@ -72,10 +72,14 @@ node "${CLAUDE_PLUGIN_ROOT}/scripts/scaffold.mjs" --spec <spec.json> --out <repo
 
 For a plugin-shipped skill, `--plugin <plugin dir>` replaces `--out`: SKILL.md goes to
 `<plugin>/skills/<skill>/`, the script to `<plugin>/scripts/`, the SKILL.md calls it there
-through `CLAUDE_PLUGIN_ROOT` with `--root "${CLAUDE_PROJECT_DIR}"`, and no `.gitignore` is
-touched. Every generated script takes `--root` (before the step): required in plugin mode,
-where the script refuses without it; repo-local it defaults to the repo three levels above the
-script.
+through `CLAUDE_PLUGIN_ROOT` with no `--root`, and no `.gitignore` is touched. Every generated
+script takes `--root` (before the step) as an override. Repo-local it defaults to the repo three
+levels above the script. In plugin mode it defaults to the nearest folder at or above the
+current directory holding the state (the state file, or `existingState.files`), else the current
+directory; on that last guess the script refuses while it is not `$CLAUDE_PROJECT_DIR`, naming
+both, so the SKILL.md must tell the agent to ask the user which folder and re-run with
+`--root`. Never `--root "${CLAUDE_PROJECT_DIR}"`: it keeps the session's start folder after a
+`/cd`, which ran every step one level too high (claude-tools #88).
 
 It validates the spec (exit 1 lists every problem — fix the spec and re-run), refuses to
 overwrite an existing `SKILL.md` or script (exit 2), prints how many `TODO(author)` markers

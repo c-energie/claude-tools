@@ -49,8 +49,8 @@ plugins/project-workspace/
       SKILL.md
       setup_workspace.py           the step script every skill shares: check, init, track,
                                    add-document, add-analysis, attach-analysis,
-                                   detach-analysis, document, sync, migrate, adopt,
-                                   add-member, restore
+                                   detach-analysis, convert-analysis, document, sync,
+                                   migrate, adopt, add-member, restore
       test_setup_workspace.py
       fixtures/                    workspace.toml files the conversion is tested against
       CLAUDE.workspace.md          the workspace CLAUDE.md init writes
@@ -100,7 +100,8 @@ plugins. This plugin writes only `schema`, `name`, `repo` and `members`:
 `validation` is a **workspace analysis** (#41): an analysis repo inside no document, feeding
 the documents in its `documents` (`[]` for none yet), its venv's `extras` on its own member.
 `add-analysis --workspace` makes or restores one; `attach-analysis` / `detach-analysis`
-change what it feeds.
+change what it feeds. `convert-analysis` (#92) makes a nested analysis one where it stands —
+moved to the top level, never re-cloned, so what it gitignores (its results) comes too.
 
 A workspace still described by a schema-2 `workspace.toml` is converted by
 `/project-workspace:setup-project-workspace` (`migrate`, dry run first); until then every other

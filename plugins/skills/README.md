@@ -32,7 +32,9 @@ codes. `scaffold.mjs` itself is Node because it runs here.
 
 A setup skill is either **repo-local** (`--out [repo]/.claude/skills/[skill]`, the script beside
 its SKILL.md) or **plugin-shipped** (`--plugin [plugin dir]`: SKILL.md under `skills/`, the
-script under `scripts/`, called with `--root "${CLAUDE_PROJECT_DIR}"`). Its state is either
+script under `scripts/`, which finds the project from the current directory: the nearest folder
+holding its state, else the current one, refused while that guess is not `$CLAUDE_PROJECT_DIR`;
+`--root` overrides). Its state is either
 **owned** (`stateFile`, a file it creates) or **joined** (`existingState`, a record other skills
 already define that it fills in).
 

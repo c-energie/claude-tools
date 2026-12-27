@@ -1,6 +1,6 @@
 ---
 name: add-analysis
-description: Nest an analysis repo (c-energie/analysis-template; notebooks and doc_analysis figure/table tooling) inside one document of a project workspace, with its own venv, and prove a generated figure lands in the document — or make a workspace analysis, a member of its own feeding none or several documents, and attach or detach documents later — or restore either on a fresh clone. Use when the user asks to add analysis, generated figures or notebooks to a document, to start analysis before any write-up or one shared by several documents, or when a document's layout.toml or the workspace names an analysis directory that is missing.
+description: Nest an analysis repo (c-energie/analysis-template; notebooks and doc_analysis figure/table tooling) inside one document of a project workspace, with its own venv, and prove a generated figure lands in the document — or make a workspace analysis, a member of its own feeding none or several documents, and attach or detach documents later — or turn a nested analysis into a workspace analysis in place — or restore either on a fresh clone. Use when the user asks to add analysis, generated figures or notebooks to a document, to start analysis before any write-up or one shared by several documents, to share a nested analysis with a second document or convert it to a workspace analysis, or when a document's layout.toml or the workspace names an analysis directory that is missing.
 ---
 
 # Add an analysis repo to a document
@@ -29,7 +29,7 @@ file alone). Otherwise (or with only a
 `/project-workspace:setup-project-workspace`, then `/project-workspace:add-document`.
 
 ```bash
-uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" --root "${CLAUDE_PROJECT_DIR}" <step> [flags]
+uv run --no-project --python 3.12 "${CLAUDE_SKILL_DIR}/../setup-project-workspace/setup_workspace.py" <step> [flags]
 ```
 
 Abbreviated `SETUP <step>`; `--dry-run` goes before `<step>`. Never commit or push without
@@ -219,6 +219,8 @@ A member of its own: `{dir, repo, kind: "analysis", documents: [...], extras: [.
    ```
    Only a `kind: "document"` member can be attached; anything else is refused, naming the
    documents there are. A nested analysis is not attached anywhere: it feeds its own document.
+   When a second document needs a nested analysis's figures, make it a workspace analysis
+   first with **[Converting a nested analysis](#converting-a-nested-analysis)** below.
 4. **Restore** on a fresh clone of the root: `SETUP add-analysis --workspace --repo-name <n>`
    (or `--dir <d>`) with no other flag clones it back from its recorded repo and syncs it
    with its recorded extras; `SETUP restore` does the same for every missing member.
@@ -230,6 +232,35 @@ A member of its own: `{dir, repo, kind: "analysis", documents: [...], extras: [.
 6. **Commits**, asking before each: in the **analysis repo**, `init.py`'s changes,
    `.python-version` and `uv.lock`; at a tracked root, `.claude/workspace.json`, `CLAUDE.md`
    and `.gitignore`.
+
+### Converting a nested analysis
+
+`<doc>/<a>/` becomes the workspace analysis `<a>/`, feeding `<doc>` — moved, not re-cloned, so
+its gitignored `Results/`, `Logs/`, `outputs/` and `.env` come with it (#92). A dry run unless
+`--apply`:
+
+```bash
+SETUP convert-analysis --analysis <doc>/<a>            # the plan; nothing changes
+SETUP convert-analysis --analysis <doc>/<a> --apply
+```
+
+The plan names every change; walk the user through it and get an explicit yes before
+`--apply`. It deletes `<a>/.venv` and renames the directory to `<a>/` at the root (close
+Jupyter, IDEs and terminals inside it first), re-points `[tool.uv.sources]` relative paths in
+its `pyproject.toml`, removes the document's `layout.toml` and its `.gitignore` line, re-points
+`figures_manifest.json`'s `interactive` paths, moves the document's `extras` onto the member,
+and runs `uv sync` with them. It refuses — changing nothing — when `<a>/` exists at the root,
+when `<doc>/<a>` is not a recorded nested analysis, or when either repo has uncommitted changes
+to tracked files. Then, as its last lines say:
+
+- From `<a>/`: `uv run check-figure-parity --snapshot` (the old baseline is one document's).
+- Before attaching a second document, give every existing notebook its document:
+  `notebook_savers(..., documents=["<doc>"])` (c-energie/analysis-template#36). Otherwise a
+  save needs its section in both documents and fails.
+- `SETUP attach-analysis --analysis <a> --document <second document dir>`.
+- Commits, asking before each: in `<doc>/`, the removal of `layout.toml`, `.gitignore` and
+  `figures_manifest.json`; in `<a>/`, `pyproject.toml` and `uv.lock`; at a tracked root,
+  `.claude/workspace.json`, `CLAUDE.md` and `.gitignore`.
 
 `SETUP sync` with no flag syncs every analysis venv, nested and workspace, each with its own
 recorded extras; `SETUP sync --analysis <d> --extra <x>` adds one extra to a workspace

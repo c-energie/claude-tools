@@ -31,6 +31,9 @@ also runnable by hand, and each refuses rather than overwrites when its target e
                   with --workspace, make a workspace analysis (or restore a recorded one)
     attach-analysis / detach-analysis
                   add or remove a document in a workspace analysis's `documents`
+    convert-analysis
+                  make a nested analysis a workspace analysis where it stands: moved to the
+                  top level, not re-cloned; a dry run until --apply
     document      which document a skill acts on, as JSON
     sync          uv sync every analysis venv, nested and workspace, with its recorded
                   extras; or one, named with --document or --analysis
@@ -46,9 +49,12 @@ Run with uv so no system Python is needed:
     uv run --no-project --python 3.12 path/to/setup_workspace.py --root <workspace> check
 
 The script ships in the project-workspace@c-energie plugin, nowhere near the workspace, so
-the skill passes --root (its ${CLAUDE_PROJECT_DIR}). Without it, the root is the nearest
+it never looks for the workspace beside itself. Without --root, the root is the nearest
 directory at or above the current one holding .claude/workspace.json (or, until it is
-migrated, workspace.toml), else the current directory.
+migrated, workspace.toml), else the current directory. The skills leave --root out (#88):
+${CLAUDE_PROJECT_DIR} stays on the session's start folder after a /cd. Because the current
+directory alone is a guess before any workspace exists, `init` and `adopt` refuse while that
+guess differs from $CLAUDE_PROJECT_DIR, until --root names the folder.
 
 Stdlib only.
 """
@@ -128,6 +134,39 @@ def default_root():
         next((d for d in (here, *here.parents) if (d / LEGACY_FILE).is_file()), None)) if d]
     # Both are ancestors of `here`, so the one with more parts is the nearer.
     return max(candidates, key=lambda d: len(d.parts)) if candidates else here
+
+
+# The steps that make a folder a workspace: they write .claude/workspace.json where none is.
+# `migrate` is not one -- it needs a workspace.toml, which default_root() found by walking up.
+CREATING_STEPS = ("init", "adopt")
+
+
+def same_folder(a, b):
+    """Whether two paths name one folder. normcase, because on Windows CLAUDE_PROJECT_DIR and
+    the current directory can differ in case only, and that is not a different folder."""
+    return os.path.normcase(str(Path(a).resolve())) == os.path.normcase(str(Path(b).resolve()))
+
+
+def creation_guard(step):
+    """Why `step` must not run on the root default_root() guessed, or None (#88).
+
+    The skills stopped passing --root "${CLAUDE_PROJECT_DIR}": that variable keeps the folder
+    the session started in after a /cd, so every step ran one level too high. The walk up from
+    the current directory follows /cd, and once a workspace exists it is the right answer from
+    anywhere inside it. Before one exists, though, the current directory is the only signal and
+    can be wrong (the agent cd'd into a member, or the user /cd'd into a parent), so a step
+    that would create the workspace where nothing marks it refuses while that guess and
+    CLAUDE_PROJECT_DIR disagree, naming both. main() calls it for CREATING_STEPS and only
+    without --root; copy_analysis.py for its steps, which write .setup/ under the root."""
+    if STATE_FILE.exists() or LEGACY_STATE_FILE.is_file():
+        return None
+    project = os.environ.get("CLAUDE_PROJECT_DIR")
+    if not project or same_folder(project, ROOT):
+        return None
+    return (f"Not sure which folder is the workspace, so nothing was written:\n"
+            f"  current directory:  {ROOT}\n"
+            f"  session started in: {Path(project).resolve()}  (CLAUDE_PROJECT_DIR)\n"
+            f"Ask which one is the workspace, then re-run `{step}` with --root [that folder].")
 
 
 def set_root(root):
@@ -1531,6 +1570,355 @@ def cmd_attach_analysis(args):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# convert-analysis (#92): a nested analysis becomes a workspace analysis, where it stands
+# ---------------------------------------------------------------------------
+
+# What doc_analysis writes at a document's root (analysis-template ADR-0003): its paths are
+# relative to the file, so an `interactive` HTML in a nested analysis is `<analysis>/...`.
+FIGURES_MANIFEST = "figures_manifest.json"
+# The comment setup-nested.sh writes above its .gitignore line. Taken out with the line, so
+# the document repo is left as if it had never nested anything; any other comment is kept.
+NESTED_IGNORE_COMMENT = "# The nested analysis repo (layout.toml)."
+# A `path = "..."` (or '...') in a TOML file: the key, then the literal exactly as written.
+TOML_PATH = re.compile(r"""(\bpath\s*=\s*)("(?:[^"\\\n]|\\.)*"|'[^'\n]*')""")
+# An `"interactive": "..."` in a figures manifest, the string exactly as written.
+JSON_INTERACTIVE = re.compile(r'("interactive"\s*:\s*)("(?:[^"\\]|\\.)*")')
+
+
+def repointed(value, old_base, new_base, old_dir, new_dir):
+    """`value`, a path written relative to `old_base` (or absolute), as it must read once
+    `old_dir` has moved to `new_dir` and the file holding it from `old_base` to `new_base`;
+    None when it reads the same. A relative path stays relative and comes out with `/`, as
+    uv and doc_analysis both write them; an absolute one stays absolute."""
+    raw = value.replace("\\", "/")
+    absolute = Path(raw).is_absolute() or bool(re.match(r"[A-Za-z]:/", raw))
+    target = Path(os.path.normpath(raw if absolute else Path(old_base) / raw))
+    moved = target == old_dir or old_dir in target.parents
+    if moved:
+        target = new_dir / target.relative_to(old_dir)
+    if absolute:
+        return target.as_posix() if moved else None
+    new = Path(os.path.relpath(target, new_base)).as_posix()
+    return None if os.path.normpath(new) == os.path.normpath(raw) else new
+
+
+def raw_text(path):
+    """A file's text with its line endings untranslated: every edit below is a splice into
+    it, so a file committed from a Windows checkout keeps its CRLF on every other line."""
+    with open(path, encoding="utf-8", newline="") as handle:
+        return handle.read()
+
+
+def pyproject_edit(source, target):
+    """The analysis repo's pyproject.toml with every `[tool.uv.sources]` path re-pointed
+    for the move: (new text or None, plan lines, stops). `path = "../../sibling"` was
+    written from inside the document repo; one level up it no longer resolves, and `uv
+    sync` fails on it (#92, step 2). Only the literals change; the result is parsed back
+    and must equal the old file with those paths replaced, or it is a stop -- a source
+    written some way this cannot splice is edited by hand, never guessed at."""
+    path = source / "pyproject.toml"
+    shown = f"{target.relative_to(ROOT).as_posix()}/pyproject.toml"
+    if not path.is_file():
+        return None, [f"{shown}: none, so no uv sources to re-point"], []
+    raw = raw_text(path)
+    try:
+        data = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        return None, [], [f"{shown} is not valid TOML ({exc}), so its sources cannot be re-pointed"]
+    sources = data.get("tool", {}).get("uv", {}).get("sources", {})
+    mapping, plan = {}, []
+    for name, spec in sources.items() if isinstance(sources, dict) else ():
+        for entry in spec if isinstance(spec, list) else [spec]:
+            old = entry.get("path") if isinstance(entry, dict) else None
+            new = repointed(old, source, target, source, target) if isinstance(old, str) else None
+            if new is None:
+                continue
+            mapping[old] = new
+            # Checked where it resolves now: the move keeps it there, and `target` is not
+            # on disk until the move.
+            where = Path(os.path.normpath(source / old.replace("\\", "/")))
+            plan.append(f"{shown}: [tool.uv.sources] {name} path {old!r} -> {new!r}"
+                        + ("" if where.exists() else f"  (note: {new} does not exist on disk)"))
+    if not mapping:
+        return None, [f"{shown}: no relative uv source leaves the repo; unchanged"], []
+
+    def splice(match):
+        try:
+            value = tomllib.loads(f"v = {match.group(2)}")["v"]
+        except tomllib.TOMLDecodeError:     # a `path =` in a comment, say: not a source
+            return match.group(0)
+        return match.group(1) + json.dumps(mapping[value]) if value in mapping else match.group(0)
+    text = TOML_PATH.sub(splice, raw)
+    expected = json.loads(json.dumps(data))
+    for spec in expected.get("tool", {}).get("uv", {}).get("sources", {}).values():
+        for entry in spec if isinstance(spec, list) else [spec]:
+            if isinstance(entry, dict) and entry.get("path") in mapping:
+                entry["path"] = mapping[entry["path"]]
+    try:
+        same = tomllib.loads(text) == expected
+    except tomllib.TOMLDecodeError:
+        same = False
+    if not same:
+        return None, plan, [f"{shown}: its [tool.uv.sources] paths could not be re-pointed "
+                            "safely; edit them by hand (" + ", ".join(
+                                f"{o!r} -> {n!r}" for o, n in mapping.items()) + "), then re-run"]
+    return text, plan, []
+
+
+def gitignore_edit(document, inner):
+    """The document repo's .gitignore without its line for the nested analysis -- and
+    setup-nested.sh's comment above it, and the blank line before that -- as (new text or
+    None, plan lines). Every other line keeps its bytes."""
+    path = document / ".gitignore"
+    shown = f"{document.relative_to(ROOT).as_posix()}/.gitignore"
+    if not path.is_file():
+        return None, [f"{shown}: none, so no line to remove"]
+    variants = ignore_line_variants(inner)
+    kept, removed = [], []
+    for line in raw_text(path).splitlines(keepends=True):
+        if line.strip() not in variants:
+            kept.append(line)
+            continue
+        removed.append(line.strip())
+        if kept and kept[-1].startswith(NESTED_IGNORE_COMMENT):
+            kept.pop()
+            if kept and not kept[-1].strip():
+                kept.pop()
+    if not removed:
+        return None, [f"{shown}: no line ignores {inner}/; unchanged"]
+    return "".join(kept), [f"{shown}: remove `{'`, `'.join(removed)}`"]
+
+
+def manifest_edit(document, source, target):
+    """The document's figures_manifest.json with every `interactive` path into the analysis
+    repo re-pointed at its new place: (new text or None, plan lines, stops). Spliced, not
+    re-dumped, so a manifest's formatting is doc_analysis's still, and checked by parsing
+    back like pyproject_edit. `static` paths name PNGs inside the document, which stays."""
+    path = document / FIGURES_MANIFEST
+    shown = f"{document.relative_to(ROOT).as_posix()}/{FIGURES_MANIFEST}"
+    if not path.is_file():
+        return None, [f"{shown}: none, so no figure paths to re-point"], []
+    raw = raw_text(path)
+    try:
+        data = json.loads(raw.removeprefix("\ufeff"))
+    except ValueError as exc:
+        return None, [], [f"{shown} is not valid JSON ({str(exc).splitlines()[0]})"]
+    if not isinstance(data, dict):
+        return None, [], [f"{shown}: the top level is not a JSON object"]
+    mapping = {}
+    for entry in data.values():
+        old = entry.get("interactive") if isinstance(entry, dict) else None
+        new = repointed(old, document, document, source, target) if isinstance(old, str) else None
+        if new is not None:
+            mapping[old] = new
+    if not mapping:
+        return None, [f"{shown}: no interactive path into the analysis repo; unchanged"], []
+
+    def splice(match):
+        value = json.loads(match.group(2))
+        return match.group(1) + json.dumps(mapping[value]) if value in mapping else match.group(0)
+    text = JSON_INTERACTIVE.sub(splice, raw)
+    expected = {k: ({**v, "interactive": mapping[v["interactive"]]}
+                    if isinstance(v, dict) and v.get("interactive") in mapping else v)
+                for k, v in data.items()}
+    if json.loads(text.removeprefix("\ufeff")) != expected:
+        return None, [], [f"{shown}: its interactive paths could not be re-pointed safely; "
+                          "nothing was changed"]
+    sample = next(iter(mapping.items()))
+    return text, [f"{shown}: re-point {len(mapping)} interactive path(s), e.g. "
+                  f"{sample[0]!r} -> {sample[1]!r}"], []
+
+
+def uncommitted(checkout):
+    """Why `checkout` is not clean enough to convert, or None. Tracked changes only:
+    untracked files are carried by the move untouched (a first figures_manifest.json is
+    untracked, #91), while an edit already pending would be mixed into the conversion's own
+    diff, which the user is to review and commit on its own."""
+    result = quiet(["git", "status", "--porcelain", "--untracked-files=no"], cwd=checkout)
+    if result.returncode != 0:
+        return f"`git status` failed in it ({(result.stderr or '').strip()})"
+    changed = result.stdout.splitlines()
+    if changed:
+        return (f"it has uncommitted changes ({', '.join(line[3:] for line in changed[:3])}"
+                + (", ..." if len(changed) > 3 else "") + "); commit or stash them first")
+    return None
+
+
+def convert_member(state, directory, name):
+    """Turn the nested analysis member at `directory` into a workspace analysis at `name`,
+    in place in `state`: its dir, the document it was nested in among its `documents`, and
+    the document's `extras` moved onto it -- a workspace analysis carries its venv's own,
+    and the document no longer hosts a venv to hold them for. Both dicts are edited, never
+    rebuilt, so every other key on them survives. -> the extras now on the member."""
+    member = next(m for m in state["members"] if str(m.get("dir", "")).strip("/") == directory)
+    doc = host_document(state, directory)
+    member["dir"] = name
+    fed = member.get("documents") if isinstance(member.get("documents"), list) else []
+    member["documents"] = list(dict.fromkeys([*fed, doc["dir"]]))
+    moved = doc.pop("extras", None) or []
+    extras = list(dict.fromkeys([*(member.get("extras") or []), *moved]))
+    if extras:
+        member["extras"] = extras
+    return extras
+
+
+def cmd_convert_analysis(args):
+    """Make the nested analysis `--analysis <doc>/<analysis>` a workspace analysis at
+    `<analysis>/`, without re-cloning it (#92). `add-analysis --workspace` clones, which
+    loses what the repo gitignores -- Results/, Logs/, outputs/, .env, the research itself
+    -- so the directory is renamed instead: one rename, never a copy and a delete, so no
+    output is ever rewritten or half-moved.
+
+    A dry run unless --apply: the plan, every file edit and the new workspace.json are
+    printed and nothing is touched. Everything that can stop it stops before the first
+    change. Un-nesting is the one place this script edits what setup-nested.sh wrote
+    (layout.toml, its .gitignore line): setup-nested.sh has no way back, and both are
+    removed whole, not reinterpreted."""
+    global DRY_RUN
+    state = read_state()
+    DRY_RUN = DRY_RUN or not args.apply
+    directory = args.analysis.replace("\\", "/").strip("/")
+    member = next((m for m in state["members"] if m.get("kind") == "analysis"
+                   and str(m.get("dir", "")).strip("/") == directory), None)
+    host = host_document(state, directory)
+    if member is not None and host is None:
+        sys.exit(f"{directory}/ is a workspace analysis already. Feed another document with "
+                 f"`attach-analysis --analysis {directory} --document [dir]`.")
+    if member is None or host is None:
+        nested = [m["dir"] for m in state["members"] if m.get("kind") == "analysis"
+                  and m.get("dir") and host_document(state, m["dir"])]
+        sys.exit(f"No nested analysis {directory!r} in {WORKSPACE_FILE.as_posix()}. Nested "
+                 "analyses: " + (", ".join(nested) or "none") + ". Give its dir as recorded, "
+                 "[document dir]/[analysis dir].")
+
+    document = ROOT / host["dir"]
+    source = ROOT / directory
+    inner = directory[len(host["dir"].strip("/")) + 1:]
+    # Its last segment, at the top level, and no --dir to choose another: doc_analysis names
+    # a nested analysis by its directory's name and a workspace analysis by its member dir
+    # (analysis-template ADR-0003), and that name is the owner recorded on every manifest
+    # entry it wrote. Kept equal, its saves are not refused as another analysis's afterwards.
+    name = inner.split("/")[-1]
+    target = ROOT / name
+
+    stops = []
+    if not (document / ".git").exists():
+        stops.append(f"the document repo {host['dir']}/ is not a checkout here")
+    if not (source / ".git").exists():
+        stops.append(f"{directory}/ is not a checkout here; nothing to move (a fresh clone "
+                     "restores it first: /project-workspace:add-analysis)")
+    nested_dir = analysis_dir_of(document) if document.is_dir() else None
+    if nested_dir and nested_dir.strip("/") != inner:
+        stops.append(f"{host['dir']}/layout.toml nests {nested_dir}/, not {inner}/")
+    if target.exists() or target.is_symlink():
+        stops.append(f"{name}/ already exists at the workspace root; move it aside first")
+    taken = next((m for m in state["members"] if str(m.get("dir", "")).strip("/") == name), None)
+    if taken:
+        stops.append(f"{name}/ is already the {taken.get('kind')} member's dir")
+    for label, checkout in ((f"the document repo {host['dir']}/", document),
+                            (f"the analysis repo {directory}/", source)):
+        why = uncommitted(checkout) if (checkout / ".git").exists() else None
+        if why:
+            stops.append(f"{label}: {why}")
+    if stops:
+        sys.exit("\nCannot convert:\n" + "\n".join(f"  - {s}" for s in stops))
+
+    pyproject, py_plan, py_stops = pyproject_edit(source, target)
+    gitignore, ignore_plan = gitignore_edit(document, inner)
+    manifest, manifest_plan, manifest_stops = manifest_edit(document, source, target)
+    preview = json.loads(json.dumps(state))
+    extras = convert_member(preview, directory, name)
+    linked = linked_worktrees(source)
+
+    say(f"Converting the nested analysis {directory}/ into the workspace analysis {name}/, "
+        f"feeding {host['dir']}/:")
+    plan = []
+    if (source / ".venv").exists():
+        plan.append(f"delete {directory}/.venv: its scripts and editable install name the old "
+                    "path, so it is rebuilt, not moved")
+    plan.append(f"move {directory}/ -> {name}/  (one rename: gitignored Results/, Logs/, "
+                "outputs/ and .env go with it, untouched; close Jupyter, IDEs and terminals "
+                "inside it first: Windows will not move an open directory)")
+    if linked:
+        plan.append(f"then repair its {len(linked)} linked git worktree(s) with `git worktree "
+                    "repair`: the move leaves them pointing at the old path")
+    plan += py_plan
+    plan.append(f"{host['dir']}/layout.toml: remove (else its setup-nested.sh re-clones the "
+                f"analysis into {directory}/)" if (document / "layout.toml").is_file()
+                else f"{host['dir']}/layout.toml: none; nothing to remove")
+    plan += ignore_plan + manifest_plan
+    plan.append(f"{WORKSPACE_FILE.as_posix()}: the member's dir {directory} -> {name}, feeding "
+                f"{', '.join(preview_member(preview, name)['documents'])}"
+                + (f"; {host['dir']}'s extras {extras} move onto it" if extras else ""))
+    plan.append("refresh CLAUDE.md's documents table" + (" and the root .gitignore block"
+                                                          if tracked() else ""))
+    plan.append(f"uv sync in {name}/ with the extras {extras}" if extras else
+                f"no extras recorded for {host['dir']}/, so the venv is left unbuilt: `sync "
+                f"--analysis {name} --extra dev --extra notebooks --extra plotly` builds it")
+    for line in plan:
+        say(f"  - {line}")
+    stops = py_stops + manifest_stops
+    if stops:
+        sys.exit("\nCannot convert:\n" + "\n".join(f"  - {s}" for s in stops))
+    show_state_text(preview)
+    if DRY_RUN:
+        say("\nDry run: nothing was changed. Re-run with --apply to convert.")
+        return 0
+
+    # The venv first: it is what a kernel or IDE most often holds open, and it is rebuilt.
+    had_venv = (source / ".venv").exists()
+    remove_tree(source / ".venv")
+    say(f"  move  {directory}/ -> {name}/")
+    try:
+        # A rename, never shutil.move: across filesystems that copies and then deletes, and
+        # a failure half-way would leave research outputs split between two places.
+        source.rename(target)
+    except OSError as exc:
+        sys.exit(f"Could not move {directory}/ ({exc}). Close whatever has it open, then "
+                 "re-run with --apply: nothing else has changed"
+                 + (" but its .venv, deleted to be rebuilt." if had_venv else "."))
+    repair_worktrees(linked, source, target)
+    # At once: a member still naming the old dir would have `restore` clone a second copy
+    # there, and a re-run nothing to recognise.
+    convert_member(state, directory, name)
+    write_state(state)
+    if pyproject is not None:
+        write(target / "pyproject.toml", pyproject)
+    remove_file(document / "layout.toml")
+    if gitignore is not None:
+        write(document / ".gitignore", gitignore)
+    if manifest is not None:
+        write(document / FIGURES_MANIFEST, manifest)
+    refresh_claude_md(state)
+    write_document_block(state)
+    synced = True
+    if extras:
+        cmd = ["uv", "sync", *(a for e in extras for a in ("--extra", e))]
+        synced = run(cmd, cwd=target, check=False).returncode == 0
+        if not synced:
+            say(f"  uv sync failed; everything else is done. Re-run it with `sync --analysis {name}`.")
+
+    say(f"\n{name}/ is a workspace analysis now, feeding {host['dir']}/. Nothing has been "
+        "committed. Still to do:\n"
+        f"  - from {name}/: `uv run check-figure-parity --snapshot`. The baseline recorded one "
+        "document's figures, and is refused once the analysis feeds a second; re-take it.\n"
+        f"  - feed a second document: `attach-analysis --analysis {name} --document [dir]`. "
+        "Before that, name the document in every existing notebook -- "
+        f"`notebook_savers(..., documents=[\"{host['dir']}\"])` (c-energie/analysis-template#36; "
+        "a doc_analysis older than that takes documents= on each save call) -- or each save "
+        "needs its section in both documents and fails.\n"
+        f"  - commit in {host['dir']}/: the removal of layout.toml, .gitignore and "
+        f"{FIGURES_MANIFEST}; in {name}/: pyproject.toml and uv.lock"
+        + (f"; at the root: {WORKSPACE_FILE.as_posix()}, CLAUDE.md and .gitignore." if tracked()
+           else "."))
+    return 0 if synced else 1
+
+
+def preview_member(state, name):
+    return next(m for m in state["members"] if m.get("dir") == name)
+
+
 # The module analysis-template #12 (0cab518, "Nested layouts", 2026-10-11) added: with it,
 # doc_analysis finds its document from the host's layout.toml (find_host_layout).
 LAYOUT_LOOKUP = "layout.py"
@@ -2414,7 +2802,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dry-run", action="store_true", help="print what would run; change nothing")
     ap.add_argument("--root", help="the workspace root (default: the nearest directory holding "
-                    ".claude/workspace.json or an unmigrated workspace.toml, else the current one)")
+                    ".claude/workspace.json or an unmigrated workspace.toml, else the current "
+                    "one; init and adopt refuse that last guess if it is not $CLAUDE_PROJECT_DIR)")
     sub = ap.add_subparsers(dest="step", required=True)
 
     p = sub.add_parser("check")
@@ -2474,6 +2863,12 @@ def main(argv=None):
         p.add_argument("--document", required=True,
                        help=f"the document directory to {verb} in its `documents`")
 
+    p = sub.add_parser("convert-analysis")
+    p.add_argument("--analysis", required=True,
+                   help="the nested analysis's dir as recorded, [document dir]/[analysis dir]")
+    p.add_argument("--apply", action="store_true",
+                   help="convert; without it, only print what would change")
+
     sub.add_parser("migrate")
 
     p = sub.add_parser("adopt")
@@ -2493,6 +2888,10 @@ def main(argv=None):
     DRY_RUN = args.dry_run
     if args.root:
         set_root(args.root)
+    elif args.step in CREATING_STEPS:
+        refused = creation_guard(args.step)
+        if refused:
+            sys.exit(refused)
     if args.step == "add-member" and not args.dir:
         try:
             args.dir = checked_name(args.repo.rstrip("/").split("/")[-1].removesuffix(".git"))
@@ -2512,6 +2911,7 @@ def main(argv=None):
     return {"check": cmd_check, "init": cmd_init, "track": cmd_track,
             "add-document": cmd_add_document, "add-analysis": cmd_add_analysis,
             "attach-analysis": cmd_attach_analysis, "detach-analysis": cmd_attach_analysis,
+            "convert-analysis": cmd_convert_analysis,
             "document": cmd_document, "sync": cmd_sync, "migrate": cmd_migrate,
             "adopt": cmd_adopt, "add-member": cmd_add_member,
             "restore": cmd_restore}[args.step](args)

@@ -1,11 +1,15 @@
-"""Tests for copy_analysis.py's interpreter check. Stdlib only.
+"""Tests for copy_analysis.py's interpreter check and root guard. Stdlib only.
 
     uv run --no-project --python 3.12 -m unittest discover -s plugins/project-workspace/skills/adapt-existing-analysis
 """
+import contextlib
+import io
+import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import copy_analysis as ca
 
@@ -120,6 +124,50 @@ class PythonReport(unittest.TestCase):
 
     def test_source_says_nothing(self):
         self.assertEqual(ca.python_report({"requires_python": None, "python_version": None}, "3.12"), [])
+
+
+class GuessedRoot(unittest.TestCase):
+    """#88: the skill no longer passes --root "${CLAUDE_PROJECT_DIR}", so the root follows a
+    /cd. `plan --analysis-dir` needs no workspace.json, yet writes .setup/ under the root: on
+    a guessed root that is not the session's start folder, every step refuses first."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        saved, saved_setup = ca.ROOT, ca.setup_workspace.ROOT
+        self.addCleanup(ca.set_root, saved)
+        self.addCleanup(ca.setup_workspace.set_root, saved_setup)
+        self.parent = self.tmp / "parent"
+        self.cwd = self.parent / "ws"
+        (self.cwd / "analysis").mkdir(parents=True)
+        (self.tmp / "source").mkdir()
+        (self.tmp / "source" / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    def plan(self, project, *root):
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        if project is not None:
+            env["CLAUDE_PROJECT_DIR"] = str(project)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(ca.setup_workspace.Path, "cwd", return_value=self.cwd), \
+                contextlib.redirect_stdout(io.StringIO()):
+            ca.set_root(ca.default_root())
+            return ca.main([*root, "plan", "--source", str(self.tmp / "source"),
+                            "--analysis-dir", "analysis"])
+
+    def test_refuses_naming_both_folders_and_writes_nothing(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.plan(self.parent)
+        self.assertIn(str(self.cwd), str(caught.exception))
+        self.assertIn(str(self.parent), str(caught.exception))
+        self.assertFalse((self.cwd / ".setup").exists())
+        self.assertFalse((self.parent / ".setup").exists())
+
+    def test_an_explicit_root_is_not_second_guessed(self):
+        try:
+            self.plan(self.parent, "--root", str(self.cwd))
+        except SystemExit as exc:  # a later step may stop; the guard must not be why
+            self.assertNotIn("CLAUDE_PROJECT_DIR", str(exc))
+        self.assertTrue((self.cwd / ".setup" / "analysis-import" / "plan.json").exists())
 
 
 if __name__ == "__main__":

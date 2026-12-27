@@ -6,6 +6,7 @@ test drives a real throwaway git repository, so git must be on PATH.
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -1609,6 +1610,118 @@ class FindsTheRoot(unittest.TestCase):
                                 "setup": self.tmp / ".setup"})
 
 
+class RootFollowsCd(unittest.TestCase):
+    """#88: the skills no longer pin --root to ${CLAUDE_PROJECT_DIR}, which stays on the
+    session's start folder after a /cd. The root comes from the current directory, and a step
+    that would create a workspace on that guess refuses while it differs from the start folder.
+
+    Each test runs a step as the skill now does -- no --root, the root resolved at "import"
+    from a patched current directory -- with CLAUDE_PROJECT_DIR set as Claude Code sets it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        saved = sw.ROOT
+        self.addCleanup(sw.set_root, saved)
+        patcher = mock.patch.object(sw, "DRY_RUN", False)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.parent = self.tmp / "parent"
+        self.ws = self.parent / "ws"
+        self.ws.mkdir(parents=True)
+
+    def step(self, cwd, *argv, project=None):
+        """main(argv) from `cwd`, with CLAUDE_PROJECT_DIR = `project` (unset when None)."""
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}
+        if project is not None:
+            env["CLAUDE_PROJECT_DIR"] = str(project)
+        out = io.StringIO()
+        with mock.patch.dict(sw.os.environ, env, clear=True), \
+                mock.patch.object(sw.Path, "cwd", return_value=cwd), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            sw.set_root(sw.default_root())
+            code = sw.main(list(argv))
+        self.out = out.getvalue()
+        return code
+
+    def make_workspace(self, root):
+        (root / ".claude").mkdir(parents=True, exist_ok=True)
+        (root / ".claude" / "workspace.json").write_text(
+            json.dumps({"schema": 1, "name": root.name, "members": [
+                {"dir": "thesis", "repo": "o/thesis", "kind": "document", "name": "thesis"}]}),
+            encoding="utf-8")
+        (root / "thesis" / "Sections").mkdir(parents=True, exist_ok=True)
+
+    def test_after_a_cd_document_reports_the_folder_moved_to(self):
+        self.make_workspace(self.ws)
+        self.step(self.ws, "document", "--all", project=self.parent)
+        self.assertEqual(json.loads(self.out)[0]["path"],
+                         (self.ws / "thesis").as_posix())
+        self.assertFalse((self.parent / ".setup").exists())
+
+    def test_from_a_subdirectory_the_walk_up_finds_the_workspace(self):
+        self.make_workspace(self.ws)
+        self.step(self.ws / "thesis" / "Sections", "document", project=self.parent)
+        self.assertEqual(json.loads(self.out)["path"], (self.ws / "thesis").as_posix())
+
+    def test_init_in_an_existing_workspace_needs_no_root_from_a_subdirectory(self):
+        # Once a workspace exists the guess is no guess: re-running init from inside it,
+        # whatever CLAUDE_PROJECT_DIR says, keeps it and refuses nothing.
+        self.make_workspace(self.ws)
+        self.assertEqual(self.step(self.ws / "thesis", "init", project=self.parent), 0)
+        self.assertIn("keeping it", self.out)
+
+    def test_init_refuses_when_the_guess_is_not_the_session_folder(self):
+        with self.assertRaises(SystemExit) as caught:
+            self.step(self.ws, "init", project=self.parent)
+        message = str(caught.exception)
+        self.assertIn(str(self.ws), message)
+        self.assertIn(str(self.parent), message)
+        self.assertIn("--root", message)
+        self.assertEqual(sorted(p.name for p in self.parent.rglob("*")), ["ws"],
+                         "a refused init writes nothing, in either folder")
+
+    def test_adopt_refuses_the_same_way(self):
+        (self.ws / "thesis" / ".git").mkdir(parents=True)
+        (self.ws / "thesis" / "main.tex").write_text("x", encoding="utf-8")
+        with self.assertRaises(SystemExit) as caught:
+            self.step(self.ws, "adopt", "--yes", project=self.parent)
+        self.assertIn(str(self.parent), str(caught.exception))
+        self.assertFalse((self.ws / ".claude").exists())
+        self.assertFalse((self.parent / ".claude").exists())
+
+    def test_init_with_an_explicit_root_succeeds_there(self):
+        self.assertEqual(self.step(self.ws, "--root", str(self.ws), "init", project=self.parent), 0)
+        self.assertTrue((self.ws / ".claude" / "workspace.json").is_file())
+        self.assertFalse((self.parent / ".claude").exists())
+
+    def test_init_as_before_when_the_session_folder_is_unset_or_the_same(self):
+        for case, project in (("unset", None), ("same", self.ws)):
+            with self.subTest(case):
+                shutil.rmtree(self.ws / ".claude", ignore_errors=True)
+                self.assertEqual(self.step(self.ws, "init", "--name", "w", project=project), 0)
+                self.assertEqual(json.loads((self.ws / ".claude" / "workspace.json")
+                                            .read_text(encoding="utf-8"))["name"], "w")
+
+    def test_a_workspace_json_another_owner_wrote_anchors_the_root(self):
+        # setup-connectors may make workspace.json first; it marks the folder as much as ours.
+        (self.ws / ".claude").mkdir()
+        (self.ws / ".claude" / "workspace.json").write_text('{"connections": {}}', encoding="utf-8")
+        self.assertEqual(self.step(self.ws / "sub", "init", project=self.parent), 0)
+        self.assertEqual(json.loads((self.ws / ".claude" / "workspace.json")
+                                    .read_text(encoding="utf-8"))["members"], [])
+
+    def test_no_skill_pins_the_root_to_the_session_folder(self):
+        # The cause of #88. The observer is the one exception: its hook writes under
+        # $CLAUDE_PROJECT_DIR, so its --root must say the same.
+        skills = Path(sw.__file__).resolve().parents[1]
+        for skill in sorted(skills.glob("*/SKILL.md")):
+            if skill.parent.name == "setup-observer":
+                continue
+            with self.subTest(skill.parent.name):
+                self.assertNotIn('--root "${CLAUDE_PROJECT_DIR}"', skill.read_text(encoding="utf-8"))
+
+
 def git(*args, cwd):
     """git with an identity and a branch name of its own, so no global config is needed."""
     return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
@@ -2014,6 +2127,214 @@ class OrgRoot(Workspace):
         sw.write_state({"schema": 1, "name": "w",
                         "members": [{"dir": "t", "repo": "c-energie/t", "kind": "code"}]})
         self.assertIsNone(sw.org_workspace_repo(sw.read_state()))
+
+
+# What setup-nested.sh leaves in a document repo's .gitignore, below the repo's own lines.
+NESTED_IGNORE = ("*.aux\n\n# The nested analysis repo (layout.toml). Its own repo: commit "
+                 "there, not here.\n/thesis-analysis/\n")
+# A source written from inside the document repo (../../), and one inside the analysis repo.
+NESTED_PYPROJECT = ('[project]\nname = "a"\n\n[tool.uv.sources]\n'
+                    'tool = { path = "../../tool", editable = true }\n'
+                    'inner = { path = "./packages/inner" }\n')
+
+
+class ConvertAnalysis(Workspace):
+    """convert-analysis (#92): thesis hosts thesis-analysis, as setup-nested.sh leaves it,
+    both real git repos; tool/ is the sibling its uv source names. Only `uv sync` (through
+    run) is mocked."""
+
+    def setUp(self):
+        super().setUp()
+        self.call("init", "--name", "w")
+        thesis = self.tmp / "thesis"
+        self.manifest = {"Fig: a": {"analysis": "thesis-analysis", "stem": "a",
+                                    "interactive": "thesis-analysis/figures_html/a.html",
+                                    "static": "Sections/Intro/Figures/a.png"},
+                         "Tab: t": {"analysis": "thesis-analysis"}}
+        self.files(thesis, {
+            "layout.toml": 'layout = "writing-hosts-analysis"\nnested_dir = "thesis-analysis"\n'
+                           'nested_remote = "https://github.com/o/thesis-analysis.git"\n',
+            ".gitignore": NESTED_IGNORE, "Sections/Intro/intro.tex": "x\n",
+            sw.FIGURES_MANIFEST: json.dumps(self.manifest, indent=1, sort_keys=True) + "\n"})
+        self.commit(thesis)
+        analysis = thesis / "thesis-analysis"
+        self.files(analysis, {"pyproject.toml": NESTED_PYPROJECT, "packages/inner/x.py": "",
+                              ".gitignore": "Results/\n.venv/\n.env\n"})
+        self.commit(analysis)
+        # What a clone would lose: gitignored, and the reason the repo is moved, not cloned.
+        self.files(analysis, {"Results/run.csv": "1,2\n", ".env": "KEY=1\n",
+                              ".venv/pyvenv.cfg": "home = old\n"})
+        (self.tmp / "tool").mkdir()
+        self.write_json({"schema": 1, "name": "w", "members": [
+            {"dir": "thesis", "repo": "o/thesis", "kind": "document", "name": "thesis",
+             "extras": ["dev", "notebooks", "plotly"], "mine": 1},
+            {"dir": "thesis/thesis-analysis", "repo": "o/thesis-analysis", "kind": "analysis",
+             "documents": ["thesis"], "theirs": 2},
+            {"dir": "paper", "repo": "o/paper", "kind": "document", "name": "paper"}]})
+
+    def files(self, where, files):
+        for path, text in files.items():
+            (where / path).parent.mkdir(parents=True, exist_ok=True)
+            (where / path).write_text(text, encoding="utf-8", newline="")
+
+    def commit(self, where):
+        git("init", "-q", cwd=where)
+        git("add", "-A", cwd=where)
+        git("commit", "-q", "-m", "x", cwd=where)
+
+    def convert(self, *flags, analysis="thesis/thesis-analysis"):
+        ok = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(sw, "run", return_value=ok) as ran:
+            self.ran = ran
+            return self.call("convert-analysis", "--analysis", analysis, *flags)
+
+    def snapshot(self):
+        """Every file's bytes outside .git (`git status` may refresh an index's stat data)."""
+        return {p.relative_to(self.tmp).as_posix(): p.read_bytes()
+                for p in sorted(self.tmp.rglob("*"))
+                if p.is_file() and ".git" not in p.relative_to(self.tmp).parts}
+
+    def refused(self, why, *flags, analysis="thesis/thesis-analysis"):
+        before = self.snapshot()
+        with self.assertRaises(SystemExit) as stop:
+            self.convert("--apply", *flags, analysis=analysis)
+        self.assertIn(why, str(stop.exception.code))
+        self.assertEqual(self.snapshot(), before)
+        self.ran.assert_not_called()
+
+    def test_without_apply_it_prints_the_plan_and_changes_nothing(self):
+        before = self.snapshot()
+        self.assertEqual(self.convert(), 0)
+        self.assertEqual(self.snapshot(), before)
+        self.ran.assert_not_called()
+        for line in ("move thesis/thesis-analysis/ -> thesis-analysis/",
+                     "delete thesis/thesis-analysis/.venv",
+                     "path '../../tool' -> '../tool'", "thesis/layout.toml: remove",
+                     "thesis/.gitignore: remove `/thesis-analysis/`",
+                     "re-point 1 interactive path(s)",
+                     "uv sync in thesis-analysis/ with the extras ['dev', 'notebooks', 'plotly']",
+                     '"dir": "thesis-analysis"', "Re-run with --apply"):
+            self.assertIn(line, self.out)
+        # tool/ is there: the re-pointed source resolves, so no warning says otherwise.
+        self.assertNotIn("does not exist on disk", self.out)
+
+    def test_global_dry_run_wins_over_apply(self):
+        before = self.snapshot()
+        self.call("--dry-run", "convert-analysis", "--analysis", "thesis/thesis-analysis",
+                  "--apply")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_apply_moves_it_with_its_ignored_outputs_and_rebuilds_the_venv(self):
+        self.assertEqual(self.convert("--apply"), 0)
+        moved = self.tmp / "thesis-analysis"
+        self.assertFalse((self.tmp / "thesis" / "thesis-analysis").exists())
+        self.assertEqual((moved / "Results" / "run.csv").read_text(encoding="utf-8"), "1,2\n")
+        self.assertEqual((moved / ".env").read_text(encoding="utf-8"), "KEY=1\n")
+        self.assertEqual(git("log", "--oneline", cwd=moved).stdout.count("\n"), 1)
+        self.assertFalse((moved / ".venv").exists())
+        self.assertEqual([(c.args[0], c.kwargs.get("cwd")) for c in self.ran.call_args_list],
+                         [(["uv", "sync", "--extra", "dev", "--extra", "notebooks",
+                            "--extra", "plotly"], moved)])
+        self.assertIn("check-figure-parity --snapshot", self.out)
+        self.assertIn('documents=["thesis"]', self.out)
+
+    def test_uv_sources_are_re_pointed_and_resolve(self):
+        self.convert("--apply")
+        moved = self.tmp / "thesis-analysis"
+        text = (moved / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertEqual(text, NESTED_PYPROJECT.replace('"../../tool"', '"../tool"'))
+        sources = sw.tomllib.loads(text)["tool"]["uv"]["sources"]
+        for spec in sources.values():
+            self.assertTrue((moved / spec["path"]).is_dir(), spec["path"])
+
+    def test_the_document_repo_forgets_the_nesting_and_its_manifest_follows(self):
+        self.convert("--apply")
+        thesis = self.tmp / "thesis"
+        self.assertFalse((thesis / "layout.toml").exists())
+        self.assertEqual((thesis / ".gitignore").read_text(encoding="utf-8"), "*.aux\n")
+        self.manifest["Fig: a"]["interactive"] = "../thesis-analysis/figures_html/a.html"
+        self.assertEqual((thesis / sw.FIGURES_MANIFEST).read_text(encoding="utf-8"),
+                         json.dumps(self.manifest, indent=1, sort_keys=True) + "\n")
+        # Only those three: what the user reviews and commits there.
+        changed = git("status", "--porcelain", cwd=thesis).stdout.splitlines()
+        self.assertEqual(sorted(line[3:] for line in changed),
+                         [".gitignore", sw.FIGURES_MANIFEST, "layout.toml"])
+
+    def test_the_member_becomes_a_workspace_analysis_a_second_document_can_attach(self):
+        self.convert("--apply")
+        members = {m["dir"]: m for m in self.state()["members"]}
+        self.assertEqual(members["thesis-analysis"],
+                         {"dir": "thesis-analysis", "repo": "o/thesis-analysis",
+                          "kind": "analysis", "documents": ["thesis"], "theirs": 2,
+                          "extras": ["dev", "notebooks", "plotly"]})
+        self.assertNotIn("extras", members["thesis"])
+        self.assertEqual(members["thesis"]["mine"], 1)
+        self.assertEqual(self.call("attach-analysis", "--analysis", "thesis-analysis",
+                                   "--document", "paper"), 0)
+        member = next(m for m in self.state()["members"] if m["dir"] == "thesis-analysis")
+        self.assertEqual(member["documents"], ["thesis", "paper"])
+        claude_md = self.read("CLAUDE.md")
+        self.assertIn("| thesis | `thesis/` | `o/thesis` | — |", claude_md)
+        self.assertIn("| `thesis-analysis/` | `o/thesis-analysis` | `thesis/`, `paper/` |",
+                      claude_md)
+
+    def test_crlf_files_keep_their_line_endings(self):
+        thesis = self.tmp / "thesis"
+        (thesis / ".gitignore").write_bytes(NESTED_IGNORE.replace("\n", "\r\n").encode())
+        git("commit", "-q", "-am", "crlf", cwd=thesis)
+        self.convert("--apply")
+        self.assertEqual((thesis / ".gitignore").read_bytes(), b"*.aux\r\n")
+
+    def test_refused_when_the_target_exists(self):
+        (self.tmp / "thesis-analysis").mkdir()
+        self.refused("thesis-analysis/ already exists at the workspace root")
+
+    def test_refused_when_it_is_not_a_nested_member(self):
+        self.refused("No nested analysis 'thesis/nope'", analysis="thesis/nope")
+        self.refused("No nested analysis 'paper'", analysis="paper")
+        state = self.state()
+        state["members"].append({"dir": "study", "repo": "o/study", "kind": "analysis",
+                                 "documents": []})
+        self.write_json(state)
+        self.refused("study/ is a workspace analysis already", analysis="study")
+
+    def test_refused_when_the_analysis_repo_is_dirty(self):
+        pyproject = self.tmp / "thesis" / "thesis-analysis" / "pyproject.toml"
+        pyproject.write_text(NESTED_PYPROJECT + "# edit\n", encoding="utf-8")
+        self.refused("the analysis repo thesis/thesis-analysis/: it has uncommitted changes "
+                     "(pyproject.toml)")
+
+    def test_refused_when_the_document_repo_is_dirty(self):
+        (self.tmp / "thesis" / "Sections" / "Intro" / "intro.tex").write_text("y\n",
+                                                                               encoding="utf-8")
+        self.refused("the document repo thesis/: it has uncommitted changes")
+
+    def test_untracked_files_do_not_count_as_dirty(self):
+        (self.tmp / "thesis" / "thesis-analysis" / "new.ipynb").write_text("{}", encoding="utf-8")
+        self.assertEqual(self.convert("--apply"), 0)
+        self.assertTrue((self.tmp / "thesis-analysis" / "new.ipynb").is_file())
+
+
+class Repointed(unittest.TestCase):
+    """repointed(): a path as it must read once a directory has moved."""
+    old, new = Path("/w/thesis/a").resolve(), Path("/w/a").resolve()
+
+    def test_a_sibling_one_level_shallower(self):
+        self.assertEqual(sw.repointed("../../tool", self.old, self.new, self.old, self.new),
+                         "../tool")
+
+    def test_inside_the_moved_repo_is_unchanged(self):
+        self.assertIsNone(sw.repointed("./pkg", self.old, self.new, self.old, self.new))
+
+    def test_backslashes_are_read_and_slashes_written(self):
+        self.assertEqual(sw.repointed("..\\..\\tool", self.old, self.new, self.old, self.new),
+                         "../tool")
+
+    def test_a_path_from_a_file_that_stays_into_the_moved_dir(self):
+        doc = Path("/w/thesis").resolve()
+        self.assertEqual(sw.repointed("a/figures_html/x.html", doc, doc, self.old, self.new),
+                         "../a/figures_html/x.html")
+        self.assertIsNone(sw.repointed("Sections/F/x.png", doc, doc, self.old, self.new))
 
 
 if __name__ == "__main__":
